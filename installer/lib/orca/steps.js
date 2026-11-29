@@ -35,8 +35,10 @@ import { UsageError } from '../errors.js';
 import * as marker from '../marker.js';
 import { adapters } from '../../adapters/index.js';
 import {
+  AGENT_IDS,
   HANDOFF_REL,
   NO_KEYS,
+  agentLaunch,
   appendHumanTests,
   checkEpicName,
   checkFeaturePath,
@@ -55,6 +57,8 @@ import {
   newRecord,
   parseRunKeys,
   parseWorktreeList,
+  phaseAgentOf,
+  harnessOfTab,
   readEpicDocs,
   readEpicRecord,
   readFeatureDocs,
@@ -89,9 +93,9 @@ import {
   humanTestsSubject,
   laneMode,
   largeChangesSince,
+  lastPhaseAgentOf,
   mergeSubject,
   phaseSubject,
-  projectCommandOf,
   reviewPlacement,
   reviewSubject,
   runBranchOf,
@@ -100,13 +104,15 @@ import {
   COORDINATOR_MAIL_MS,
   TIMER_WAKE,
   UNDELIVERED_MAIL_MS,
-  wantsDshChild,
+  wantsChildFact,
   wantsOpenQuestions,
   wantsPendingMail,
 } from './decide.js';
+import { antigravityChildFact } from './antigravity.js';
 import { dshChildFact, showWorkspace } from './dsh.js';
 import {
   SEND_REASONS,
+  conductorTitleOf,
   docsSpec,
   epicDocsSpec,
   fixSpec,
@@ -154,7 +160,7 @@ import {
 export const SCHEMA = 1;
 
 /** The steps of this version. */
-export const STEPS = ['next', 'branch', 'start', 'close', 'commit', 'merge', 'send', 'reply', 'note', 'detect', 'config'];
+export const STEPS = ['next', 'branch', 'start', 'close', 'commit', 'merge', 'send', 'reply', 'note', 'timer', 'detect', 'config'];
 
 /** The stages that `start` runs for a feature, also in a lane of `/orca-epic`. */
 export const START_STAGES = ['plan', 'phase', 'verify', 'fix', 'review', 'review-fix', 'inbox', 'step', 'docs'];
@@ -271,7 +277,9 @@ export function runLine(cli, args) {
 export function renderAction(action, cli) {
   const out = { ...action };
   if (Array.isArray(out.run)) out.run = runLine(cli, out.run);
-  if (out.timer && Array.isArray(out.timer.run)) out.timer = { ...out.timer, run: runLine(cli, out.timer.run) };
+  if (out.timer && Array.isArray(out.timer.run)) {
+    out.timer = { ...out.timer, run: runLine(cli, out.timer.run), ...(Array.isArray(out.timer.wait) ? { wait: runLine(cli, out.timer.wait) } : {}) };
+  }
   if (Array.isArray(out.options)) {
     out.options = out.options.map((option) => ({
       ...option,
@@ -442,6 +450,7 @@ const STEP_OPTIONS = {
   send: { feature: { type: 'string' }, epic: { type: 'string' }, reason: { type: 'string' }, mail: { type: 'boolean' } },
   reply: { id: { type: 'string' }, 'body-file': { type: 'string' } },
   note: { feature: { type: 'string' }, kind: { type: 'string' }, 'text-file': { type: 'string' } },
+  timer: { feature: { type: 'string' }, epic: { type: 'string' }, seconds: { type: 'string' } },
   detect: {},
   config: { write: { type: 'string' } },
 };
@@ -505,6 +514,20 @@ function parseStepArgs(step, args) {
     }
     return values;
   }
+  if (step === 'timer' && !/^[1-9]\d{0,4}$/.test(String(values.seconds ?? ''))) {
+    throw new UsageError(
+      'The orca step "timer" needs "--seconds <n>", a whole number from 1 to 99999.',
+      'No "--seconds" flag with a whole number followed the step name.',
+      'Run the timer line of a wait action as written.'
+    );
+  }
+  if (step === 'timer' && values.feature !== undefined && values.epic !== undefined) {
+    throw new UsageError(
+      'The orca step "timer" takes "--feature <path>" or "--epic <epic>", not both.',
+      'Both flags followed the step name.',
+      'Run the timer line of a wait action as written.'
+    );
+  }
   if (step === 'next' && values.feature !== undefined && values.epic !== undefined) {
     throw new UsageError(
       'The orca step "next" takes "--feature <path>" or "--epic <epic>", not both.',
@@ -520,7 +543,7 @@ function parseStepArgs(step, args) {
     );
   }
   // `--epic` alone names the epic run: its branch, and its epic docs tab.
-  const epicOnly = values.epic !== undefined && ['next', 'branch', 'start', 'close', 'send'].includes(step);
+  const epicOnly = values.epic !== undefined && ['next', 'branch', 'start', 'close', 'send', 'timer'].includes(step);
   if (values.feature === undefined && !epicOnly) {
     throw new UsageError(
       `The orca step "${step}" needs "--feature <path>".`,
@@ -910,8 +933,38 @@ function gatherFeatureFacts(run) {
 // ---------------------------------------------------------------------------
 
 /**
- * `next`: read the facts, decide, and print one action. Writes nothing.
- * The Orca reads run only after the checks that need no Orca call pass.
+ * Title the tab of the conductor on a fresh call: `[PRT] orca feature <path>`
+ * or `[PRT] orca epic <epic>`, so the person tells it from the `[WRK] ` worker
+ * tabs. It runs once per run, on the `--fresh` call only, inside an Orca tab
+ * (ORCA_TERMINAL_HANDLE), and only when Orca runs. It is a cosmetic change:
+ * a failed rename never changes the action.
+ *
+ * @param {StepRun} run
+ * @param {{ flags: { fresh: boolean }, terminalHandle: string | null, orcaStatus: { running: boolean } | null }} facts
+ * @param {{ epic?: string, feature?: string }} target
+ * @returns {{ conductorTabTitled: boolean } | null} Null when no rename ran.
+ */
+function titleConductor(run, facts, target) {
+  if (!facts.flags.fresh || !facts.terminalHandle || facts.orcaStatus?.running !== true) return null;
+  const renamed = orcaCall(run, orcaCalls.terminalRename({ terminal: facts.terminalHandle, title: conductorTitleOf(target) }));
+  return { conductorTabTitled: renamed.kind === 'ok' };
+}
+
+/**
+ * Add `conductorTabTitled` to the action of a fresh call. With no rename, the action stays as it is.
+ *
+ * @param {Record<string, any>} action
+ * @param {{ conductorTabTitled: boolean } | null} titled From titleConductor().
+ * @returns {Record<string, any>}
+ */
+function withConductorTitle(action, titled) {
+  return titled ? { ...action, conductorTabTitled: titled.conductorTabTitled } : action;
+}
+
+/**
+ * `next`: read the facts, decide, and print one action. Writes no file.
+ * The Orca reads run only after the checks that need no Orca call pass. A
+ * fresh call also titles the tab of the conductor (titleConductor).
  *
  * @param {StepRun} run
  * @returns {Record<string, any>}
@@ -926,14 +979,16 @@ function stepNext(run) {
       facts.worker = readWorker(run, facts.flags, facts.config, active, run.projectRoot);
     }
   }
-  return renderAction(decideFeature(facts), run.cli);
+  return withConductorTitle(renderAction(decideFeature(facts), run.cli), titleConductor(run, facts, { feature: facts.feature }));
 }
 
 /**
- * Read the worker of an active tab with `worker-show`. An idle dsh tab that
- * rule A4 judges (an escalation wake for it, or a fresh call) also gets the
- * child-activity fact of dsh.js (fix 2): the session folders of its
- * workspace in the dsh home. No other tab reads a file.
+ * Read the worker of an active tab with `worker-show`. An idle dsh or
+ * Antigravity tab that rule A4 judges (an escalation wake for it, or a fresh
+ * call) also gets the child-activity fact (fix 2): for dsh, the session
+ * folders of its workspace in the dsh home (dsh.js); for Antigravity, the
+ * subagents of its conversation in the agy data folder (antigravity.js). No
+ * other tab reads a file.
  *
  * @param {StepRun} run
  * @param {import('./decide.js').FeatureFacts['flags']} flags
@@ -949,16 +1004,40 @@ function readWorker(run, flags, config, active, root) {
   // Fix 8: a busy tab names how long it has been quiet, so a turn that ended with no Stop hook is found.
   const quietMs = worker.state === 'busy' ? turnQuietMs(answer, run.now()) : null;
   if (quietMs !== null) worker = { ...worker, quietMs };
-  if (wantsDshChild(flags, active, worker)) {
+  if (wantsChildFact(flags, active, worker, config)) {
     const workspace = showWorkspace(answer) ?? (typeof active.worktree === 'string' && active.worktree ? active.worktree : root);
-    worker = { ...worker, child: dshChildFact({ config, env: run.env, platform: run.platform, now: run.now(), active, workspace }) };
+    // The harness of the tab picks the fact: an agent variant reads the fact of its harness.
+    const child =
+      harnessOfTab(active, config) === 'antigravity'
+        ? antigravityChildFact({ env: run.env, now: run.now(), active, workspace })
+        : dshChildFact({ config, env: run.env, platform: run.platform, now: run.now(), active, workspace, command: tabCommand(active, config) });
+    worker = { ...worker, child };
   }
-  if (wantsPendingMail(flags, active, worker)) worker = { ...worker, mail: readPendingMail(run, active) };
+  if (wantsPendingMail(flags, active, worker, config)) worker = { ...worker, mail: readPendingMail(run, active) };
   if (wantsOpenQuestions(flags, active, worker)) {
     const questions = readOpenQuestions(run, active);
     if (questions.questions.length > 0) worker = { ...worker, questions };
   }
   return worker;
+}
+
+/**
+ * The command whose first word names the dsh wrapper of a tab, for its dsh
+ * home (fix 2): the command that the tab ran on the command path (the
+ * record holds it), else the launch command of its agent by the settings
+ * (null for an agent on the agent path, which reads the home of the
+ * environment), else, for an agent that the settings no longer define, the
+ * launch command of `agents.dsh`.
+ *
+ * @param {Record<string, any>} active
+ * @param {import('./read.js').OrcaConfigRead} config
+ * @returns {string | null}
+ */
+function tabCommand(active, config) {
+  if (typeof active.command === 'string' && active.command.length > 0) return active.command;
+  const root = config && config.state === 'valid' ? config.config : null;
+  const own = agentLaunch(root, active.agent);
+  return own ? own.command : (agentLaunch(root, 'dsh')?.command ?? null);
 }
 
 /**
@@ -1290,22 +1369,27 @@ function allPhasesComplete(docs) {
 
 /**
  * The refusal of a review point (the review and review-fix tabs, and the
- * review commit) when the review is not split, or a phase is open.
+ * review commit) when the review is not split, or a phase is open. The
+ * review runs in the last phase tab when its agent equals the agent of that
+ * tab: `implementAdvanced` for a last phase that the plan flags advanced.
  *
  * @param {string} step
  * @param {string} feature
  * @param {import('./read.js').FeatureDocs} docs
- * @param {{ implement: string, review: string | false }} stages
+ * @param {{ implement: string, implementAdvanced?: string, review: string | false }} stages
  * @returns {Record<string, any> | null}
  */
 function splitReviewRefusal(step, feature, docs, stages) {
-  const placement = reviewPlacement(stages);
+  const last = lastPhaseAgentOf(stages, docs);
+  const placement = reviewPlacement(stages, last);
   if (placement === 'off') {
     return refusal(step, 'review-off', `The review of ${feature} is off.`, ['orchestration.stages.review is false.']);
   }
   if (placement === 'tab') {
     return refusal(step, 'review-in-phase', `The review of ${feature} runs in the last phase tab.`, [
-      `stages.review equals stages.implement ("${stages.implement}").`,
+      last === stages.implement
+        ? `stages.review equals stages.implement ("${stages.implement}").`
+        : `stages.review equals stages.implementAdvanced ("${last}"), the agent of the last phase.`,
     ]);
   }
   if (!allPhasesComplete(docs)) {
@@ -1365,8 +1449,10 @@ function stagePlan(step, stage, { feature, docs, orchestration, record, phaseNum
         `${dir}/tasks.md holds no "## Phase ${phaseNumber}" section.`,
       ]);
     }
+    // A phase that the plan flags for an advanced dev agent builds on `implementAdvanced`.
+    const agent = phaseAgentOf(stages, docs, phaseNumber);
     // With the review in the tab, the last phase runs again until the review closes.
-    const reviewHere = reviewPlacement(stages) === 'tab' && index === phases.length - 1;
+    const reviewHere = reviewPlacement(stages, lastPhaseAgentOf(stages, docs)) === 'tab' && index === phases.length - 1;
     if (isPhaseComplete(phase) && !(reviewHere && reviewFileState(docs) !== 'closed')) {
       return refuse('phase-complete', `Phase ${phaseNumber} of ${feature} is already complete.`, [
         `Every task line of Phase ${phaseNumber} in tasks.md reads [x].`,
@@ -1374,18 +1460,18 @@ function stagePlan(step, stage, { feature, docs, orchestration, record, phaseNum
     }
     return {
       refusal: null,
-      agent: stages.implement,
+      agent,
       phase: phaseNumber,
       review: reviewHere,
       specName: `orca-phase-${phaseNumber}.md`,
-      // Verify equal to implement: the tab writes the verdict. Else the tab writes the brief and a verify tab runs it.
+      // Verify equal to the phase agent: the tab writes the verdict. Else the tab writes the brief and a verify tab runs it.
       spec: phaseSpec({
         feature,
         epic,
         phase,
         review: reviewHere,
         lane,
-        ...(stages.verify === stages.implement
+        ...(stages.verify === agent
           ? { verdictFile: `.beast-mode/briefs/${feature}/${phaseVerdictName(phaseNumber)}` }
           : { briefFile: `.beast-mode/briefs/${feature}/${verifyBriefName(phaseNumber)}` }),
       }),
@@ -1406,14 +1492,18 @@ function stagePlan(step, stage, { feature, docs, orchestration, record, phaseNum
         `Phase ${phaseNumber} in tasks.md holds an open task.`,
       ]);
     }
-    const split = stages.verify !== stages.implement;
+    // The phase agent builds the phase and its fixes. A verify agent that differs from it gets its own tab.
+    const phaseAgent = phaseAgentOf(stages, docs, phaseNumber);
+    const split = stages.verify !== phaseAgent;
     const verdictRel = `.beast-mode/briefs/${feature}/${phaseVerdictName(phaseNumber)}`;
     const fact = docs.phaseVerdicts?.[String(phaseNumber)] ?? null;
     const prior = Number.isInteger(record?.verify?.[String(phaseNumber)]?.round) ? record.verify[String(phaseNumber)].round : 0;
     if (stage === 'verify') {
       if (!split) {
         return refuse('verify-same-agent', `The verify stage of ${feature} runs in the phase tab.`, [
-          `stages.verify equals stages.implement ("${stages.implement}"), so no verify tab opens.`,
+          phaseAgent === stages.implement
+            ? `stages.verify equals stages.implement ("${stages.implement}"), so no verify tab opens.`
+            : `stages.verify equals stages.implementAdvanced ("${phaseAgent}"), the agent of Phase ${phaseNumber}, so no verify tab opens.`,
         ]);
       }
       return {
@@ -1439,7 +1529,7 @@ function stagePlan(step, stage, { feature, docs, orchestration, record, phaseNum
     const fixRound = Number.isInteger(round) && round > 0 ? round : prior + 1;
     return {
       refusal: null,
-      agent: stages.implement,
+      agent: phaseAgent,
       phase: phaseNumber,
       review: false,
       specName: fixSpecName(phaseNumber, fixRound),
@@ -1814,6 +1904,10 @@ function startStage(run, checked, site) {
   });
   if (plan.refusal) return plan.refusal;
   const { agent, phase: phaseNumber, label } = plan;
+  // The agent name picks the harness that Orca starts and the launch command of the command path.
+  const resolved = startLaunch(step, config, agent);
+  if (resolved.refusal) return resolved.refusal;
+  const { harness, command } = resolved.launch;
 
   const { branch, tree } = site;
   const head = gitCall(run, gitCalls.head());
@@ -1839,8 +1933,7 @@ function startStage(run, checked, site) {
     }
   }
   const placement = tree ? { worktree: laneSelector(tree) } : undefined;
-  // A project command of the agent opens the tab in the same place (Decision 16).
-  const command = projectCommandOf(config, agent);
+  // A launch command of the agent (Decision 16) opens the tab in the same place: `command`, from startLaunch().
   const startedAt = run.now().toISOString();
   let base = record ?? newRecord(feature);
   if (CLEARING_STAGES.includes(stage)) {
@@ -1866,6 +1959,7 @@ function startStage(run, checked, site) {
     ...(plan.stepInfo ? { step: plan.stepInfo.index } : {}),
     ...(stage === 'fix' && plan.verifyInfo ? { round: plan.verifyInfo.round } : {}),
     agent,
+    harness,
     at: startedAt,
   };
   // The Orca Task of a retry keeps its spec, so a retry writes no spec and passes none.
@@ -1882,9 +1976,9 @@ function startStage(run, checked, site) {
     answer = launched.answer;
   } else if (retry) {
     const previous = /** @type {Record<string, any>} */ (failed);
-    answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent, placement }));
+    answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent: harness, placement }));
   } else {
-    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent, placement, title }));
+    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent: harness, placement, title }));
   }
 
   const result = isPlainObject(answer.result) ? answer.result : {};
@@ -1901,6 +1995,8 @@ function startStage(run, checked, site) {
       round: stage === 'fix' && plan.verifyInfo ? plan.verifyInfo.round : 0,
       ...(plan.verifyInfo ? { verdictFile: plan.verifyInfo.verdictRel, verifies: plan.verifyInfo.verifies } : {}),
       agent,
+      // The harness of the agent, so a resumed run knows it when the settings no longer define a variant.
+      harness,
       placement: site.placement,
       ...(tree ? { worktree: tree } : {}),
       ...launch.record,
@@ -1924,11 +2020,11 @@ function startStage(run, checked, site) {
         dispatchId: active.dispatchId,
         taskId: active.taskId,
         agent,
-        extra: { feature, stage, phase: phaseNumber, placement: site.placement, ...launch.fields, ...(tree ? { worktree: tree, branch } : {}), retry },
+        extra: { feature, stage, phase: phaseNumber, harness, placement: site.placement, ...launch.fields, ...(tree ? { worktree: tree, branch } : {}), retry },
       });
     }
     // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-    const submitted = submitPrompt(run, { agent, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result) });
+    const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result) });
     // The rename runs after the submit loop (fix 6). A retry opens a new tab with the `worker-` title again, so it renames too.
     const titled = renameTab(run, launched?.terminal ?? receiptTerminal(result) ?? submitted?.terminal, title);
     return withSubmit(
@@ -1937,6 +2033,7 @@ function startStage(run, checked, site) {
         stage,
         phase: phaseNumber,
         agent,
+        harness,
         placement: site.placement,
         ...launch.fields,
         ...(tree ? { worktree: tree, branch } : {}),
@@ -1962,7 +2059,7 @@ function startStage(run, checked, site) {
       taskId: entry.taskId,
       agent,
       detail: entry.detail,
-      extra: { feature, stage, phase: phaseNumber, retry, count: entry.count, ...launch.fields },
+      extra: { feature, stage, phase: phaseNumber, harness, retry, count: entry.count, ...launch.fields },
     });
   }
   return refusal(step, 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}`, entry.detail, {
@@ -1970,10 +2067,35 @@ function startStage(run, checked, site) {
     stage,
     phase: phaseNumber,
     agent,
+    harness,
     retry,
     count: entry.count,
     ...launch.fields,
   });
+}
+
+/**
+ * The launch of the agent of a start (agentLaunch() of read.js): its
+ * harness, which `worker-start --agent` names and whose rules the tab
+ * follows (the submit loop of dsh, the child wait of fix 2), and its launch
+ * command, which opens the tab on the command path. A valid orca.json
+ * resolves the agent of every stage and every step line, so the refusal
+ * `agent-unknown` only answers a name that the settings do not define.
+ *
+ * @param {string} step
+ * @param {import('./read.js').OrcaConfigRead} config
+ * @param {string} agent An agent name: a built-in id or a variant.
+ * @returns {{ refusal: null, launch: { name: string, harness: string, command: string | null } } | { refusal: Record<string, any>, launch: null }}
+ */
+function startLaunch(step, config, agent) {
+  const launch = agentLaunch(config && config.state === 'valid' ? config.config : null, agent);
+  if (launch) return { refusal: null, launch };
+  return {
+    refusal: refusal(step, 'agent-unknown', `The agent "${agent}" is not defined.`, [
+      `.beast-mode/orca.json names "${agent}", and it is no built-in id (${AGENT_IDS.join(', ')}) and no variant of "agents".`,
+    ]),
+    launch: null,
+  };
 }
 
 /**
@@ -2116,15 +2238,17 @@ function entersText(count) {
  * clock that stands still. A stopped worker, a failed call, and the time
  * limit end it with `unconfirmed`, which never fails the start. The loop
  * never closes the tab. The record of the start is already written, so a
- * killed loop loses no dispatch (CR-2). A tab of another agent gets no loop.
+ * killed loop loses no dispatch (CR-2). A tab of another harness gets no
+ * loop. A tab of an agent variant gets the loop of its harness.
  *
  * @param {StepRun} run
- * @param {{ agent: string, dispatchId: string, terminal: string | null }} tab `terminal`: the terminal of the
- *   command path or of the receipt. When it is null, the loop uses the terminal that `worker-show` names.
- * @returns {Submitted | null} Null for an agent that is not dsh.
+ * @param {{ harness: string, dispatchId: string, terminal: string | null }} tab `harness`: the harness of the agent
+ *   of the tab. `terminal`: the terminal of the command path or of the receipt. When it is null, the loop uses the
+ *   terminal that `worker-show` names.
+ * @returns {Submitted | null} Null for a harness that is not dsh.
  */
-function submitPrompt(run, { agent, dispatchId, terminal }) {
-  if (agent !== 'dsh') return null;
+function submitPrompt(run, { harness, dispatchId, terminal }) {
+  if (harness !== 'dsh') return null;
   const startedAt = run.now().getTime();
   let handle = terminal;
   let enters = 0;
@@ -2216,10 +2340,11 @@ function withTitle(result, titled) {
  * @param {StepRun} run The main run.
  * @param {{ checked: { path: string, segments: string[], lane: string | null }, record: Record<string, any> | null,
  *   failed: Record<string, any> | null, retry: boolean, stage: string, plan: Record<string, any>,
- *   docs: import('./read.js').FeatureDocs, command: string }} ctx
+ *   docs: import('./read.js').FeatureDocs, command: string, harness: string }} ctx `command`: the launch command of the
+ *   agent. `harness`: the harness of the agent.
  * @returns {Record<string, any>}
  */
-function startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command }) {
+function startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command, harness }) {
   const step = 'start';
   const feature = checked.path;
   const epic = /** @type {string} */ (checked.lane);
@@ -2248,6 +2373,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       stage,
       phase: phaseNumber,
       agent,
+      harness,
       path: 'command',
       command,
       retry,
@@ -2260,7 +2386,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
         ...base,
         ...extra,
         active: null,
-        failedStart: { stage, phase: phaseNumber, agent, at: startedAt, path: 'command', command, ...entry },
+        failedStart: { stage, phase: phaseNumber, agent, harness, at: startedAt, path: 'command', command, ...entry },
         largeChange: null,
       });
     } catch (err) {
@@ -2284,7 +2410,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       { ...bare, code: LANE_REFUSED, count: 1, detail },
       LANE_REFUSED,
       `Orca refused a new worktree for the lane ${feature} with the project command "${command}", so the lane runs in sequence.`,
-      { sequential: { at: startedAt, agent, command, code: made.kind === 'ok' ? 'orca-bad-answer' : made.code } }
+      { sequential: { at: startedAt, agent, harness, command, code: made.kind === 'ok' ? 'orca-bad-answer' : made.code } }
     );
   }
   const adopted = adoptWorktree(run, epic, feature, tree.path);
@@ -2297,7 +2423,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
   const specRel = `.beast-mode/briefs/${feature}/${plan.specName}`;
   const specFile = retry ? null : writeSpec(tree.path, specRel, plan.spec);
   // The start entry goes in before the tab start, so a lost answer never reads as no tab (CR-2).
-  const where = { stage, phase: phaseNumber, agent, at: startedAt, path: 'command', command };
+  const where = { stage, phase: phaseNumber, agent, harness, at: startedAt, path: 'command', command };
   writeRecord(tree.path, feature, { ...base, active: null, failedStart: pendingStart(where, retry ? failed : null), largeChange: null });
   const title = taskTitleOf({ feature, stage, phase: phaseNumber, round: plan.verifyInfo?.round ?? null, command: plan.stepInfo?.command ?? null });
   const launched = commandStart(laneRun(run, tree.path), { command, selector: laneSelector(tree.path), specFile, retry: retry ? failed : null, title });
@@ -2313,6 +2439,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
     step: null,
     round: 0,
     agent,
+    harness,
     placement: 'new-child',
     worktree: tree.path,
     worktreeId: tree.id,
@@ -2335,13 +2462,13 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       dispatchId: active.dispatchId,
       taskId: active.taskId,
       agent,
-      extra: { feature, epic, stage, phase: phaseNumber, placement: 'new-child', ...launch.fields, worktree: tree.path, branch: adopted.branch, retry },
+      extra: { feature, epic, stage, phase: phaseNumber, harness, placement: 'new-child', ...launch.fields, worktree: tree.path, branch: adopted.branch, retry },
     });
   }
   const notes = [...launched.detail, ...adopted.notes];
   const say = `${retry ? 'Retried' : 'Started'} ${label} of ${feature} on ${agent}${launch.how} in the new worktree ${tree.path}, on ${adopted.branch}.${launch.note}`;
   // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-  const submitted = submitPrompt(run, { agent, dispatchId: active.dispatchId, terminal: launched.terminal });
+  const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched.terminal });
   const titled = renameTab(run, launched.terminal ?? submitted?.terminal, title);
   return withSubmit(
     success(step, adopted.notes.length > 0 ? `${say} A note follows in detail.` : say, {
@@ -2350,6 +2477,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       stage,
       phase: phaseNumber,
       agent,
+      harness,
       placement: 'new-child',
       ...launch.fields,
       worktree: tree.path,
@@ -2478,8 +2606,10 @@ function startNewLane(run, checked, facts) {
     return refusal(step, 'epic-branch-missing', `The branch ${into} does not exist.`, ['A new lane starts from the epic branch.']);
   }
   if (facts.git.epicHandoff === false) return handoffRefusal(step, feature, `The tree of ${into}`);
-  const command = projectCommandOf(facts.config, agent);
-  if (command) return startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command });
+  const resolved = startLaunch(step, facts.config, agent);
+  if (resolved.refusal) return resolved.refusal;
+  const { harness, command } = resolved.launch;
+  if (command) return startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command, harness });
 
   const before = worktreePaths(run);
   const specRel = `.beast-mode/briefs/${feature}/${plan.specName}`;
@@ -2490,10 +2620,10 @@ function startNewLane(run, checked, facts) {
   let answer;
   if (retry) {
     const previous = /** @type {Record<string, any>} */ (failed);
-    answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent, placement }));
+    answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent: harness, placement }));
   } else {
     specFile = writeSpec(run.projectRoot, specRel, plan.spec);
-    answer = orcaCall(run, orcaCalls.workerStart({ specFile, agent, placement, title }));
+    answer = orcaCall(run, orcaCalls.workerStart({ specFile, agent: harness, placement, title }));
   }
 
   const startedAt = run.now().toISOString();
@@ -2503,9 +2633,9 @@ function startNewLane(run, checked, facts) {
   const result = isPlainObject(answer.result) ? answer.result : {};
   const Label = `${label.charAt(0).toUpperCase()}${label.slice(1)}`;
   const failedStart = (entry) => {
-    const fields = { feature, epic, stage, phase: phaseNumber, agent, retry, count: entry.count };
+    const fields = { feature, epic, stage, phase: phaseNumber, agent, harness, retry, count: entry.count };
     try {
-      writeRecord(run.projectRoot, feature, { ...base, active: null, failedStart: { stage, phase: phaseNumber, agent, at: startedAt, ...entry }, largeChange: null });
+      writeRecord(run.projectRoot, feature, { ...base, active: null, failedStart: { stage, phase: phaseNumber, agent, harness, at: startedAt, ...entry }, largeChange: null });
     } catch (err) {
       // The start changed the state of Orca, so a lost write ends the run with the facts (CR-2).
       return recordUnwritable(step, err, { started: false, dispatchId: entry.dispatchId, taskId: entry.taskId, agent, detail: entry.detail, extra: fields });
@@ -2554,6 +2684,7 @@ function startNewLane(run, checked, facts) {
     step: null,
     round: 0,
     agent,
+    harness,
     placement: 'new-child',
     worktree: tree.path,
     worktreeId: tree.id,
@@ -2575,12 +2706,12 @@ function startNewLane(run, checked, facts) {
       dispatchId,
       taskId: active.taskId,
       agent,
-      extra: { feature, epic, stage, phase: phaseNumber, placement: 'new-child', worktree: tree.path, branch: adopted.branch, retry },
+      extra: { feature, epic, stage, phase: phaseNumber, harness, placement: 'new-child', worktree: tree.path, branch: adopted.branch, retry },
     });
   }
   const say = `${retry ? 'Retried' : 'Started'} ${label} of ${feature} on ${agent} in the new worktree ${tree.path}, on ${adopted.branch}.`;
   // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-  const submitted = submitPrompt(run, { agent, dispatchId, terminal: receiptTerminal(result) });
+  const submitted = submitPrompt(run, { harness, dispatchId, terminal: receiptTerminal(result) });
   const titled = renameTab(run, receiptTerminal(result) ?? submitted?.terminal, title);
   return withSubmit(
     success(step, notes.length > 0 ? `${say} A note follows in detail.` : say, {
@@ -2589,6 +2720,7 @@ function startNewLane(run, checked, facts) {
       stage,
       phase: phaseNumber,
       agent,
+      harness,
       placement: 'new-child',
       worktree: tree.path,
       worktreeId: tree.id,
@@ -2865,7 +2997,7 @@ function stepCommit(run) {
     // The phase commits only after a PASS. With the verify agent equal to the implement agent, a phase tab
     // that wrote no verdict still commits, but a FAIL or a BLOCKED never does.
     const verdict = docs.phaseVerdicts?.[String(phaseNumber)]?.verdict ?? null;
-    const splitVerify = orchestration.stages.verify !== orchestration.stages.implement;
+    const splitVerify = orchestration.stages.verify !== phaseAgentOf(orchestration.stages, docs, phaseNumber);
     if (verdict !== 'PASS' && (splitVerify || verdict !== null)) {
       return refusal(step, 'verify-open', `Phase ${phaseNumber} of ${feature} has no PASS verdict, so it takes no commit.`, [
         verdict === null
@@ -2989,6 +3121,98 @@ function stepReply(run) {
     id,
     orcaCode: answer.code,
   });
+}
+
+/** Fix 14: how often the timer reads the mail of the run while it waits. */
+export const TIMER_POLL_MS = 30 * 1000;
+
+/**
+ * Fix 14: the run ids of the tabs that the timer watches. A feature run has
+ * one active tab. An epic run has the tabs of the current group and its epic
+ * docs tab. A failed read is no run, so the timer still runs to its end.
+ *
+ * @param {StepRun} run
+ * @returns {string[]}
+ */
+function timerRunIds(run) {
+  try {
+    /** @type {Record<string, any>[]} */
+    let actives;
+    if (run.values.epic !== undefined) {
+      const facts = gatherEpicFacts(run);
+      const { lanes } = epicPlan(facts);
+      actives = [...lanes.map((entry) => entry.record.record?.active), facts.record.record?.active].filter(Boolean);
+    } else {
+      const active = gatherFeatureFacts(run).record.record?.active;
+      actives = active ? [active] : [];
+    }
+    return [...new Set(actives.map((active) => active.runId).filter((id) => typeof id === 'string' && id !== ''))];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fix 14: the mail to the run mailboxes that Orca has not delivered (no
+ * `delivered_at`), any type, the questions too. `inbox` marks nothing read,
+ * so the coordinator still gets its wake. A failed read is no mail.
+ *
+ * @param {StepRun} run
+ * @param {string[]} runIds
+ * @returns {{ id: string, type: string, createdAt: string }[]}
+ */
+function heldRunMail(run, runIds) {
+  const rows = [];
+  for (const runId of runIds) {
+    try {
+      const answer = orcaCall(run, orcaCalls.runInbox(runId));
+      if (answer.kind !== 'ok' || !answer.result || !Array.isArray(answer.result.messages)) continue;
+      for (const row of answer.result.messages) {
+        if (!row || typeof row !== 'object' || row.to_handle !== `run:${runId}` || typeof row.id !== 'string' || row.id === '') continue;
+        if (row.delivered_at !== null && row.delivered_at !== undefined) continue;
+        rows.push({ id: row.id, type: typeof row.type === 'string' ? row.type : 'message', createdAt: String(row.created_at ?? '') });
+      }
+    } catch {
+      // No mail.
+    }
+  }
+  return rows;
+}
+
+/**
+ * `timer`: the backstop timer of a wait (fix 14). Orca holds the mail of a
+ * Claude Code coordinator for as long as that tab has a background task
+ * running, and the timer is one, so with a plain `sleep` no wake ever came
+ * while the timer ran (seen 2026-11-27: three messages held for up to two
+ * hours). The step waits up to `--seconds`, and it reads the run mail every
+ * TIMER_POLL_MS. It ends early when mail that was not there at its start
+ * reaches a run mailbox with no delivery. The coordinator then runs the
+ * timer's `run` line, as at the end of the time. Writes nothing.
+ *
+ * @param {StepRun} run
+ * @returns {Record<string, any>}
+ */
+function stepTimer(run) {
+  const step = 'timer';
+  const seconds = Number(run.values.seconds);
+  const runIds = timerRunIds(run);
+  const end = run.now().getTime() + seconds * 1000;
+  const known = new Set(heldRunMail(run, runIds).map((row) => row.id));
+  for (;;) {
+    const left = end - run.now().getTime();
+    if (left <= 0) break;
+    run.sleep(Math.min(TIMER_POLL_MS, left));
+    if (runIds.length === 0) continue;
+    const fresh = heldRunMail(run, runIds).filter((row) => !known.has(row.id));
+    if (fresh.length > 0) {
+      return success(
+        step,
+        `New mail reached the run, and Orca has not delivered it (${fresh.map((row) => `${row.type} ${row.id}`).join(', ')}). Run the timer's run line now.`,
+        { ended: 'mail', seconds, mail: fresh }
+      );
+    }
+  }
+  return success(step, 'The timer ended.', { ended: 'time', seconds, watched: runIds });
 }
 
 /**
@@ -3663,7 +3887,7 @@ function stepNextEpic(run) {
       }
     }
   }
-  return renderAction(decideEpic(facts), run.cli);
+  return withConductorTitle(renderAction(decideEpic(facts), run.cli), titleConductor(run, facts, { epic: facts.epic }));
 }
 
 /**
@@ -3924,6 +4148,9 @@ function stepStartEpic(run) {
   const work = epicStagePlan(step, stage, { epic, orchestration, record, stepIndex: Number(run.values.step) });
   if (work.refusal) return work.refusal;
   const { agent, specRel, spec, label, stepInfo } = work;
+  const resolved = startLaunch(step, config, agent);
+  if (resolved.refusal) return resolved.refusal;
+  const { harness, command } = resolved.launch;
   const branch = epicBranchOf(epic);
   const head = gitCall(run, gitCalls.head());
   if (!head.ok || head.stdout.trim() !== branch) {
@@ -3932,10 +4159,9 @@ function stepStartEpic(run) {
 
   // A step tab starts with no verdict: the file of an earlier tab of the same point never counts.
   if (stepInfo) fs.rmSync(path.join(run.projectRoot, ...stepInfo.verdictRel.split('/')), { force: true });
-  const command = projectCommandOf(config, agent);
   const startedAt = run.now().toISOString();
   const base = record ?? newEpicRecord(epic);
-  const where = { stage, phase: null, ...(stepInfo ? { step: stepInfo.index } : {}), agent, at: startedAt };
+  const where = { stage, phase: null, ...(stepInfo ? { step: stepInfo.index } : {}), agent, harness, at: startedAt };
   const specFile = retry ? null : writeSpec(run.projectRoot, specRel, spec);
   const title = taskTitleOf({ feature: epic, stage: stepInfo ? 'step' : 'epic-docs', command: stepInfo?.command ?? null });
   // The start entry goes in before the first Orca call, so a lost answer never reads as no tab (CR-2).
@@ -3948,9 +4174,9 @@ function stepStartEpic(run) {
     answer = launched.answer;
   } else if (retry) {
     const previous = /** @type {Record<string, any>} */ (failed);
-    answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent }));
+    answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent: harness }));
   } else {
-    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent, title }));
+    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent: harness, title }));
   }
 
   const result = isPlainObject(answer.result) ? answer.result : {};
@@ -3963,6 +4189,7 @@ function stepStartEpic(run) {
       ...(stepInfo ? { point: stepInfo.point, stepCommand: stepInfo.command, verdictFile: stepInfo.verdictRel } : {}),
       round: 0,
       agent,
+      harness,
       placement: 'current',
       ...launch.record,
       review: false,
@@ -3982,11 +4209,11 @@ function stepStartEpic(run) {
         dispatchId: active.dispatchId,
         taskId: active.taskId,
         agent,
-        extra: { epic, feature: null, stage, phase: null, placement: 'current', ...launch.fields, retry },
+        extra: { epic, feature: null, stage, phase: null, harness, placement: 'current', ...launch.fields, retry },
       });
     }
     // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-    const submitted = submitPrompt(run, { agent, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result) });
+    const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result) });
     const titled = renameTab(run, launched?.terminal ?? receiptTerminal(result) ?? submitted?.terminal, title);
     return withSubmit(
       success(step, `${retry ? 'Retried' : 'Started'} ${label} of ${epic} on ${agent}${launch.how}.${launch.note}`, {
@@ -3995,6 +4222,7 @@ function stepStartEpic(run) {
         stage,
         phase: null,
         agent,
+        harness,
         placement: 'current',
         ...launch.fields,
         dispatchId: active.dispatchId,
@@ -4019,7 +4247,7 @@ function stepStartEpic(run) {
       taskId: entry.taskId,
       agent,
       detail: entry.detail,
-      extra: { epic, feature: null, stage, phase: null, retry, count: entry.count, ...launch.fields },
+      extra: { epic, feature: null, stage, phase: null, harness, retry, count: entry.count, ...launch.fields },
     });
   }
   return refusal(step, 'start-failed', `${label.charAt(0).toUpperCase()}${label.slice(1)} of ${epic} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}`, entry.detail, {
@@ -4028,6 +4256,7 @@ function stepStartEpic(run) {
     stage,
     phase: null,
     agent,
+    harness,
     retry,
     count: entry.count,
     ...launch.fields,
@@ -4614,6 +4843,7 @@ const STEP_HANDLERS = {
   send: (/** @type {StepRun} */ run) => (run.values.feature === undefined ? stepSendEpic(run) : stepSend(run)),
   reply: stepReply,
   note: stepNote,
+  timer: stepTimer,
   detect: stepDetect,
   config: stepConfig,
 };

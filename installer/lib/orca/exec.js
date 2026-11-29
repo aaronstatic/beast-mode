@@ -486,7 +486,7 @@ function readAnswer(executable, args, result) {
 /**
  * Whether the worker view says the tab waits on a person: `waitingOnHuman`
  * holds a reason that is not `unknown`. Such a tab is busy for every stage,
- * for example a plan tab that asks the user in its own tab.
+ * for example a tab that shows a permission prompt.
  *
  * @param {Record<string, any>} result
  * @returns {boolean}

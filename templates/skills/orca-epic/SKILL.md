@@ -52,7 +52,7 @@ If no epics exist in `docs/features/`, behave exactly as before.
 
 ## The loop
 
-1. **Start.** Run a shell command: `beast-mode orca next --epic <epic> --fresh`. When the shell finds no `beast-mode`, use the absolute form of the CLI from the `## Notes` section of `.beast-mode/harness.md`. Use the same form for every later `next` call.
+1. **Start.** Run a shell command: `beast-mode orca next --epic <epic> --fresh`. The fresh call also titles this tab `[PRT] orca epic <epic>`, so the person tells it from the worker tabs, whose titles start `[WRK] `. The result then holds `conductorTabTitled`. When it is `false`, the rename failed: go on, the run does not need the title. When the shell finds no `beast-mode`, use the absolute form of the CLI from the `## Notes` section of `.beast-mode/harness.md`. Use the same form for every later `next` call.
 2. **Read the action.** When the command exits with a code that is not 0, end the run, and show the output as it is. Else read the one JSON object that it prints. When its `schema` is not `1`, end the run by When to stop. Else show its `say` line, keep the inbox feature by The message from the user, and act by the table.
 3. **Act by the table.**
 
@@ -62,7 +62,7 @@ If no epics exist in `docs/features/`, behave exactly as before.
 | `close` | Print `show` as written, when it is not null. Run the `run` line by step 4. Then call `next` by step 5. |
 | `wait` | Show each running tab: its `feature`, `stage`, `phase`, and `worktree`. When the action holds a `timer`, start it by The backstop timer. Then end your turn. Orca wakes you, by The wake. |
 | `ask` | Ask by the ask rule, and end your turn. |
-| `question` | A tab asked a question that has no answer yet, and it waits for the answer, so it is not stalled. Show each entry of `questions` by the question rule of The wake: its `question`, and its `options` numbered, when it has any. Answer each one by The answer to a question, with the `id` of the entry as the message id. End your turn. A question that you showed before, with no answer yet, needs one line that it still waits. |
+| `question` | A tab asked a question that has no answer yet, and it waits for the answer, so it is not stalled. Ask each entry of `questions` by the ask rule: its `question`, and its `options`, when it has any. Answer each one by The answer to a question, with the `id` of the entry as the message id. A question that you asked before in plain text, with no answer yet, needs one line that it still waits. |
 | `stop` | Show `reason`, each line of `detail`, and `fix`. End the run. |
 | `done` | Print `show`, the summary block, as written. It lists the worktrees in its `Worktrees:` block. End the run. |
 
@@ -84,7 +84,7 @@ The script runs the epic in this order. You do not choose a feature or a stage. 
 1. **The epic branch.** `branch` creates `epic/<epic>` from the default branch, or switches to it.
 2. **The features.** The script reads the Build Order of `epic-overview.md`. A merged feature leaves the run list, and so does a feature built outside this run. For each feature of the run list, in Build Order:
    1. `branch` creates the lane branch `feat/<epic>/<feature>` from `epic/<epic>`, or switches to it.
-   2. The tabs of the feature run: a plan tab when the feature has no plan (it asks its questions in its own tab, so the user answers there, and you wait), a tab for each phase, the review, and an inbox tab. The docs tab of a feature runs `/update-feature` only. Each phase follows the verify rules below.
+   2. The tabs of the feature run: a plan tab when the feature has no plan (it sends each question to you as a `question` message, so the user answers here, in this tab, and you answer it by The answer to a question), a tab for each phase, the review, and an inbox tab. The docs tab of a feature runs `/update-feature` only. Each phase follows the verify rules below.
    3. `commit` makes the feature-end commit, `feat: <epic>/<feature>`, when the work tree holds changes.
    4. `merge` merges the lane branch into `epic/<epic>`, with `--no-ff`. For a lane in a worktree, `merge` also removes the worktree. When Orca refuses the removal, the run goes on, and the result says to remove it in Orca. Then it adds the open human tests of the feature to `docs/features/<epic>/human-testing.md`, and commits them.
 3. **The epic docs.** An epic docs tab runs `/update-epic <epic>`, then `/update-master <epic>`. It makes no commit.
@@ -92,9 +92,9 @@ The script runs the epic in this order. You do not choose a feature or a stage. 
 
 **The verify rules of a phase.** They are the same in each lane:
 
-- `stages.verify` equal to `stages.implement`: the phase tab verifies the phase itself.
+- `stages.verify` equal to the agent of the phase: the phase tab verifies the phase itself. The agent of a phase is `stages.implement`, or `stages.implementAdvanced` for a phase that the plan flags advanced.
 - A different agent: a **verify tab** of that agent runs after the phase tab. It writes the verdict file (`PASS`, `FAIL`, or `BLOCKED`, with the evidence and a last `Demo:` line).
-- A `FAIL` starts a **fix tab** of the build agent (`stages.implement`). Then the verify tab runs again. The run makes at most three fix rounds for one phase.
+- A `FAIL` starts a **fix tab** of the agent of the phase. Then the verify tab runs again. The run makes at most three fix rounds for one phase.
 - After the fourth `FAIL`, the ask `verify-fail-cap` offers stop (recommended), or one more fix round. A `BLOCKED` verdict gives the ask `verify-blocked`: stop, or retry. A verify tab that ends with no verdict gives the ask `verify-missing`, after one send.
 - The phase commits only after a `PASS` verdict.
 - The `close` action that ends a phase holds the **slice block** in `show`. It has a `Verifier: Demo <PASS|FAIL|MANUAL>` line. Print `show` as written.
@@ -109,7 +109,7 @@ After `wait`, your turn ends. Orca wakes this tab with each message of a worker.
 
 - **A report.** Any worker message that is not a `question`. Run a shell command: `beast-mode orca next --epic <epic> --wake <kind> --dispatch <id> --stop-reason <reason>`, in the form of step 1. Pass the kind word for word (the timer passes the kind `timer` itself), and the bare dispatch id with no `dispatch:` prefix. Leave out `--dispatch` when the message names no dispatch. Pass the `stopReason` of the message payload, such as `errored`, word for word as `--stop-reason`, and leave it out when the payload names none. Then go on at step 2 of the loop.
 - **A wake that names a read command.** In a terminal, or for a message too long for the chat, the wake names a read command in place of the message. Run that command once, exactly as written. It is the one Orca command of this command. Then act on each message of its output, in order. Show every question of the output before your turn ends.
-- **A question.** A `question` message asks for an answer. Its sender is a worker tab, and it holds a message id. The question starts with a tag that names its feature, such as `[editor/ux phase 2]`, or `[editor epic-docs]` for the epic docs tab. With several tabs, each question names its own feature, so keep the tag at the start of each one. Show the question in one plain chat message, by the ask rule, and keep the tag at its start. Number the options, and put the recommended option first. Then end your turn. Do not answer in the tab of the worker.
+- **A question.** A `question` message asks for an answer. Its sender is a worker tab, and it holds a message id. The question starts with a tag that names its feature, such as `[editor/ux phase 2]`, or `[editor epic-docs]` for the epic docs tab. With several tabs, each question names its own feature, so keep the tag at the start of each one. Ask it by the ask rule, and keep the tag at the start of the question. The plan tab of a feature asks its questions this way too. Do not answer in the tab of the worker.
 - **A message from the user.** An answer to a question wake goes on by The answer to a question. An answer to your own question goes on by the ask rule. Any other message goes on by The message from the user.
 
 ### The message from the user
@@ -143,19 +143,19 @@ When the user answers a question wake, or a question of a `question` action:
 3. Check the exit code and read the JSON object, as in step 4 of the loop. A code that is not 0 ends the run. A refusal (`"ok": false`) shows its `code` and `detail` lines.
 4. Call `next`, by step 5 of the loop. Go on at step 2.
 
-When one wake holds more than one question, show all of them in one message, and end your turn. Answer each one by the steps above.
+When one wake holds more than one question, ask them in one call to ask the user to choose, one question each, and answer each one by the steps above. Write the label of the chosen option, and any text the user added, as the answer.
 
 Do not poll, and do not sleep. Start no watch script and no background command, apart from the one timer of The backstop timer. Never read the mail on your own: a read takes the mail, and then Orca has nothing to wake you with. The end of your turn is the wait.
 
 ### The backstop timer
 
-A wake can fail to come. Orca does not report the later idle turns of a dsh tab, and Orca can fail to deliver wakes to this tab itself: after an Orca restart, the `worker_done` of a finished tab can stay in the mailbox of the Run and never wake you. Orca also sends no wake for a claude turn that ended with no Stop hook: an interrupted turn, such as a stray Esc, stays `working` in Orca for ever. So every `wait` holds a `timer`, for every tab and every agent: `seconds`, `statusEveryMinutes`, and a `run` line. On the timer wake, `next` reads the mailbox of the Run without marking it, and it takes a report that Orca never delivered as its wake. `.beast-mode/orca.json` sets both numbers (`orchestration.backstopSeconds`, default 600, and `orchestration.statusEveryMinutes`, default 30), and `/orca-setup` asks for them. It is the one background command of this command.
+A wake can fail to come. Orca does not report the later idle turns of a dsh tab, and Orca can fail to deliver wakes to this tab itself: after an Orca restart, the `worker_done` of a finished tab can stay in the mailbox of the Run and never wake you. Orca also sends no wake for a claude turn that ended with no Stop hook: an interrupted turn, such as a stray Esc, stays `working` in Orca for ever. So every `wait` holds a `timer`, for every tab and every agent: `seconds`, `statusEveryMinutes`, a `wait` line, and a `run` line. On the timer wake, `next` reads the mailbox of the Run without marking it, and it takes a report that Orca never delivered as its wake. `.beast-mode/orca.json` sets both numbers (`orchestration.backstopSeconds`, default 600, and `orchestration.statusEveryMinutes`, default 30), and `/orca-setup` asks for them. It is the one background command of this command.
 
-1. Run a shell command in the background, so that your turn can end: `sleep <seconds>`, with the `seconds` of the timer. Start at most one timer. When a timer of this run still runs, start no second one.
+1. Run the `wait` line of the timer as a shell command in the background, so that your turn can end. Run it exactly as written. It is `beast-mode orca timer ... --seconds <seconds>`. When the `timer` holds no `wait` line, run `sleep <seconds>` in its place. Start at most one timer. When a timer of this run still runs, start no second one.
 2. End your turn as the table says.
-3. When the timer ends, run its `run` line by step 4 of the loop. It is `beast-mode orca next --epic <epic> --wake timer`. Then go on at step 2 of the loop. A `wait` with a `timer` starts the next timer.
+3. When the timer ends, at the end of its time or early on new mail, run its `run` line by step 4 of the loop. It is `beast-mode orca next --epic <epic> --wake timer`. Then go on at step 2 of the loop. A `wait` with a `timer` starts the next timer.
 
-The timer reads no mail and runs no Orca command. A wake from Orca before the timer ends goes on as usual: run `next` for it, and do not stop the timer. A timer that ends after the run ended moves nothing. Orca can hold the question of a tab, and type no wake for it, while this tab runs the timer. The tab then waits on that answer, so `next` answers `question` for it, not a resume send or an ask to drop the tab.
+Orca holds every message to this tab while it has a background command running, and the timer is one (stablyai/orca#50863). So the timer reads the mailbox of the Run every 30 seconds, without marking it, and it ends early when new mail that Orca has not delivered reaches it. It runs no other Orca command. A wake from Orca before the timer ends goes on as usual: run `next` for it, and do not stop the timer. A timer that ends after the run ended moves nothing. Orca can hold the question of a tab, and type no wake for it, while this tab runs the timer. The tab then waits on that answer, so `next` answers `question` for it, not a resume send or an ask to drop the tab.
 
 **A timer wake is a quiet check.** Run the check on every timer, and keep the chat quiet:
 
@@ -166,12 +166,17 @@ The timer reads no mail and runs no Orca command. A wake from Orca before the ti
 
 ## The ask rule
 
-Ask every question of this command in one plain chat message, then end your turn:
+Ask every question of this command, an `ask` action and each question of a tab, with a select box: ask the user to choose, with the tool that `.beast-mode/harness.md` names.
 
-1. The question, on the first line.
-2. The options, as a numbered list. Put the recommended option first, and mark it `(recommended)`.
+1. The question is the question text. Keep a tag such as `[demo phase 2]` at its start.
+2. The options are the options of the question. Put the recommended option first, and add ` (Recommended)` to its label.
+3. A question of a tab with no options gets two options: the answer that the question suggests, marked ` (Recommended)`, and `Something else`. The user can type any answer.
+4. A long question, such as the stop check of a plan interview with its list of answers and assumptions, goes in a chat message first, word for word. Then ask the short choice in the select box.
+5. One call holds at most four questions. Put more questions in a second call.
 
-The user answers with the number. Never make a call to ask the user to choose while a tab runs. That call holds your turn open, and it can block a wake. Use the plain message for every question of this command, so no question blocks a wake.
+The select box holds your turn open until the user answers. Wakes from Orca queue until then, and Orca types them into this tab after the turn ends, so no wake is lost. Answer the question first, then act on the wakes.
+
+When the harness names no tool for the term, or a question has more options than the tool takes, ask in one plain chat message, then end your turn: the question on the first line, and the options as a numbered list, the recommended option first and marked `(recommended)`. The user answers with the number.
 
 For an `ask` action, the question is `question`, and the options are the `label` of each entry in `options`. The entry whose `key` equals `recommended` goes first. The question starts with a tag that names its feature, or the epic docs tab. Keep the tag. The `reason` of the ask is one of `dirty-start`, `start-failed`, `escalation-cap`, `worker-gone`, `send-back-cap`, `verify-fail-cap`, `verify-blocked`, `verify-missing`, `step-failed`, `step-fail-cap`, or `start-unknown`. Ask each one the same way. Then act on the answer:
 
@@ -189,7 +194,7 @@ For an `ask` action, the question is `question`, and the options are the `label`
 4. **No phase work.** Build nothing, verify nothing, and edit or write no file, except the answer file `.beast-mode/briefs/orca/answer.md` and the note file `.beast-mode/briefs/orca/note.md`. The tabs do the work, and `next` confirms it in `tasks.md`.
 5. **No other Beast Mode command.** The tabs run them. For one feature, point the user at `/orca-feature`, and do not run it yourself.
 6. **No Orca command of your own.** The script starts, reads, and closes each tab. You run only the read command that a wake names, `reply` for an answer, and `note` for a user message.
-7. **No wait loop.** End your turn, and Orca wakes you. No poll, no sleep, no watch script, and no background command. The one exception is the timer of The backstop timer: one `sleep`, and then its `run` line.
+7. **No wait loop.** End your turn, and Orca wakes you. No poll, no sleep, no watch script, and no background command. The one exception is the timer of The backstop timer: one `wait` line, and then its `run` line.
 8. **Never touch a shared or production environment.** No deploy, no build on a server, and no service restart.
 
 ---
@@ -221,7 +226,7 @@ To end the run, state what ran, what the output says, and the smallest next step
 - A `start-unknown` ask means that Orca gave no answer to a start, so a tab can be open. The options are stop (recommended) and clear. Both say "Check Orca for a new tab of <work> first". Tell the user to check Orca before the answer. Never offer a retry for it.
 - A project command of `orca.json` starts the tab of that agent, in a lane tab and in the epic docs tab too. The `start` action names `path` (`agent` or `command`) and `command`, and its `say` names the command. Run the `run` line as written: the loop does not change. A start result with `readyState` `ready-unconfirmed` is not a fault. Show its `say`, and call `next`. A failed start leaves its terminal open. Show its detail line, which tells the user to close it in Orca.
 - A dsh tab can keep its prompt as a draft, so the `start` step presses Enter in the tab until the turn starts. A start result with `submit` `unconfirmed` is not a fault. Show its `say`, and call `next`.
-- A dsh tab that waits on its own subagent is left alone: `next` gives `wait`, and the run sends it nothing. A dsh tab with mail that Orca never delivered, idle or shown as busy, gets the resume text with a line that tells it to read the mail. The backstop timer finds a tab that stalls, or a report that never woke you. A tab of any agent that Orca shows in a turn, with no status from its agent for 15 minutes, counts as idle with no report: `next` gives the resume send once, then asks. When a dsh tab stays idle and no subagent runs, or a tab sits at its prompt after an interrupt, the user can say "resume". Then run a shell command: `beast-mode orca next --epic <epic> --wake escalation`, in the form of step 1 of the loop, and go on at step 2.
+- A dsh or Antigravity tab that waits on its own subagent is left alone: `next` gives `wait`, and the run sends it nothing. A dsh or Antigravity tab with mail that Orca never delivered, idle or shown as busy, gets the resume text with a line that tells it to read the mail. The backstop timer finds a tab that stalls, or a report that never woke you. A tab of any agent that Orca shows in a turn, with no status from its agent for 15 minutes, counts as idle with no report: `next` gives the resume send once, then asks. When a dsh tab stays idle and no subagent runs, or a tab sits at its prompt after an interrupt, the user can say "resume". Then run a shell command: `beast-mode orca next --epic <epic> --wake escalation`, in the form of step 1 of the loop, and go on at step 2.
 - When Orca refuses to make the worktree of a lane, the next call stops with `lane-worktree-refused`. Show the `fix` line. The lane, and its whole group, then build in sequence, in the main workspace. The mark stays until the user deletes the lane record.
 - `next` decides from the state, not from the message. So a duplicate wake does no harm.
 - Orca can miss a wake. Orca types the wake into this tab only after it has seen this tab's agent status live. After Orca restarts (an app update, for example) while this tab is idle, it holds every wake until this tab works and goes idle again, so a report reaches you late: the backstop timer finds it in the mailbox of the Run. A user message ends that hold: the wake comes after your answer. When the user asks what is happening, `next` reads the report from the files at once.

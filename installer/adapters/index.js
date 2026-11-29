@@ -5,6 +5,7 @@
 // changes no file under installer/lib/.
 
 import { UnknownHarnessError } from '../lib/errors.js';
+import antigravity from './antigravity.js';
 import claude from './claude.js';
 import dsh from './dsh.js';
 
@@ -35,6 +36,7 @@ import dsh from './dsh.js';
 
 /** @type {Record<string, Adapter>} */
 export const adapters = {
+  antigravity,
   claude,
   dsh,
 };

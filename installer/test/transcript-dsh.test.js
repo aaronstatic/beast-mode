@@ -1225,7 +1225,7 @@ test('beast-mode transcript reads a dsh session the same way as a Claude Code se
   skip: DECODE_SKIP,
 }, () => {
   const tree = createTree();
-  const names = ['DSH_HOME', 'CLAUDE_CONFIG_DIR', 'DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD'];
+  const names = ['DSH_HOME', 'CLAUDE_CONFIG_DIR', 'DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD', 'ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_CONVERSATION_ID'];
   /** @type {Record<string, string | undefined>} */
   const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   try {
@@ -1246,7 +1246,8 @@ test('beast-mode transcript reads a dsh session the same way as a Claude Code se
 
     process.env.DSH_HOME = tree.dshHome;
     process.env.CLAUDE_CONFIG_DIR = path.join(tree.root, 'claude');
-    for (const name of ['DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD']) {
+    process.env.ANTIGRAVITY_APP_DATA_DIR = path.join(tree.root, 'antigravity-absent');
+    for (const name of ['DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD', 'ANTIGRAVITY_CONVERSATION_ID']) {
       delete process.env[name];
     }
 

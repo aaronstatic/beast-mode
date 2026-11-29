@@ -13,10 +13,11 @@
 // before a fresh run goes on with changes that no tab of the run owns, and
 // F12 answers a stop request. The active rules A1 to A6 check the done
 // proof of each stage, and they turn an escalation, an exit, a loss, and a
-// broken circuit into a send, an ask, or a stop. An idle dsh tab whose
-// subagent session still writes waits (fix 2): the child-activity fact of
-// dsh.js comes in on the worker. A dsh tab with mail that Orca never
-// delivered gets the resume text with a mail line, idle or busy (fix 7),
+// broken circuit into a send, an ask, or a stop. An idle dsh or Antigravity
+// tab whose subagent still writes waits (fix 2): the child-activity fact of
+// dsh.js or antigravity.js comes in on the worker. A dsh or Antigravity tab
+// with mail that Orca never delivered gets the resume text with a mail line,
+// idle or busy (fix 7),
 // and every wait names a backstop timer for the coordinator, whose lost wakes
 // `next` reads from the mailbox of the Run. A busy tab whose agent has sent
 // no status for STALE_TURN_MS gets the resume text too (fix 8): its turn
@@ -50,10 +51,14 @@
 
 import {
   NUMBER_SETTINGS,
+  agentLaunch,
   fillStepTokens,
+  harnessOfTab,
+  isAdvancedPhase,
   isConcurrentGroup,
   isPhaseComplete,
   isPhaseNumber,
+  phaseAgentOf,
   phaseVerdictName,
   stepKey,
   stepPoint,
@@ -70,8 +75,35 @@ export const SEND_BACK_CAP = 2;
 /** A4: the resume or report sends to an idle tab before the run asks the user (Decision 6). */
 export const ESCALATION_CAP = 1;
 
+/**
+ * Fix 2: the harnesses whose delegate call returns at once and ends the turn, so the worker waits for the
+ * subagent result as a new turn. dsh (`subagent`) and Antigravity (`invoke_subagent`) both work this way.
+ * Rule A4 reads the child-activity fact and the undelivered mail of a tab whose harness is one of these
+ * only. A tab of an agent variant counts by the harness of the variant (harnessOfTab()).
+ */
+export const CHILD_WAIT_AGENTS = Object.freeze(['dsh', 'antigravity']);
+
+/**
+ * @param {Record<string, any> | null | undefined} active
+ * @param {import('./read.js').OrcaConfigRead | null | undefined} config
+ * @returns {boolean} The harness of the tab waits on its own subagents (fix 2).
+ */
+function childWaits(active, config) {
+  return CHILD_WAIT_AGENTS.includes(/** @type {string} */ (harnessOfTab(active, config)));
+}
+
+/**
+ * A4, fix 2: the `say` of an idle tab whose subagent still writes.
+ *
+ * @param {string} agent
+ * @returns {string}
+ */
+export function childWaitSay(agent) {
+  return `The ${agent} worker waits on its own subagent. The run waits for its report.`;
+}
+
 /** A4, fix 2: the `say` of an idle dsh tab whose subagent session still writes. */
-export const DSH_WAIT_SAY = 'The dsh worker waits on its own subagent. The run waits for its report.';
+export const DSH_WAIT_SAY = childWaitSay('dsh');
 
 /**
  * A4, fix 7: mail to a tab that Orca has not delivered after this time counts as stuck. Orca delivers
@@ -181,10 +213,11 @@ const MAX_SUMMARY_LINES = 10;
  * @property {WorkerState} state
  * @property {string[]} detail
  * @property {string | null} [terminal]
- * @property {{ active: boolean, detail: string[] }} [child] The child-activity fact of dsh.js (fix 2). steps.js
- *   reads it only for an idle dsh tab that rule A4 judges (wantsDshChild).
+ * @property {{ active: boolean, detail: string[] }} [child] The child-activity fact of dsh.js or antigravity.js
+ *   (fix 2). steps.js reads it only for an idle tab of a CHILD_WAIT_AGENTS agent that rule A4 judges (wantsChildFact).
  * @property {{ messages: { id: string }[], detail: string[] }} [mail] The undelivered mail of the tab (fix 7), from
- *   exec.js undeliveredMail(). steps.js reads it only for an idle or busy dsh tab (wantsPendingMail).
+ *   exec.js undeliveredMail(). steps.js reads it only for an idle or busy tab of a CHILD_WAIT_AGENTS agent
+ *   (wantsPendingMail).
  * @property {number} [quietMs] How long a busy tab in a `working` turn has sent no agent status (fix 8), from
  *   exec.js turnQuietMs(). Absent when Orca names no time.
  * @property {{ questions: { id: string, question: string, options: string[] }[], detail: string[] }} [questions] The
@@ -250,27 +283,34 @@ function configStop(config) {
 }
 
 /**
- * Rule F5: the agent of each stage that the run still uses is installed.
+ * Rule F5: the harness of the agent of each stage that the run still uses is
+ * installed. An agent variant counts by its harness, and the lines name both.
  *
- * @param {{ stage: string, agent: string }[]} used
+ * @param {{ stage: string, agent: string, what?: string }[]} used
  * @param {string[]} harnesses
+ * @param {import('./read.js').OrcaConfigRead} config
  * @returns {Record<string, any> | null}
  */
-function harnessStop(used, harnesses) {
-  const missing = used.filter((use) => !harnesses.includes(use.agent));
+function harnessStop(used, harnesses, config) {
+  const missing = used
+    .map((use) => ({ ...use, harness: harnessOf(config, use.agent) ?? use.agent }))
+    .filter((use) => !harnesses.includes(use.harness));
   if (missing.length === 0) return null;
   const first = missing[0];
-  const agents = [...new Set(missing.map((use) => use.agent))];
+  const needed = [...new Set(missing.map((use) => use.harness))];
+  const on = (use) => (use.harness === use.agent ? use.agent : `${use.agent} (harness ${use.harness})`);
   return stop(
     'harness-missing',
     missing.length === 1
-      ? `The ${first.stage} stage runs on ${first.agent}, and Beast Mode is not installed for ${first.agent}.`
+      ? `The ${first.stage} stage runs on ${on(first)}, and Beast Mode is not installed for ${first.harness}.`
       : `${missing.length} stages of this run use a harness where Beast Mode is not installed.`,
     [
-      ...missing.map((use) => `${use.what ?? `stages.${use.stage}`} is "${use.agent}".`),
+      ...missing.map(
+        (use) => `${use.what ?? `stages.${use.stage}`} is "${use.agent}"${use.harness === use.agent ? '' : `, on the harness ${use.harness}`}.`
+      ),
       `The installed harnesses: ${harnesses.length > 0 ? harnesses.join(', ') : 'none'}.`,
     ],
-    `Run ${agents.map((agent) => `"beast-mode install ${agent}"`).join(' and ')}, or set each stage above to an ` +
+    `Run ${needed.map((harness) => `"beast-mode install ${harness}"`).join(' and ')}, or set each stage above to an ` +
       'installed harness. Then run the command again.'
   );
 }
@@ -369,16 +409,30 @@ export function reviewSubject(feature) {
 
 /**
  * Where the cross-phase review runs (Decision 8). `off` for `review: false`.
- * `tab` when the review agent equals the implement agent: the last phase
+ * `tab` when the review agent equals the agent of the last phase tab: that
  * tab holds the review. Else `split`: a review tab writes the findings, and
- * a review-fix tab on the implement agent fixes them.
+ * a review-fix tab on the implement agent fixes them. The last phase builds
+ * on `implementAdvanced` when the plan flags it advanced, so a caller with
+ * the docs passes `lastAgent` (lastPhaseAgentOf()). With none, the review
+ * compares with `implement`.
  *
  * @param {{ implement: string, review: string | false }} stages
+ * @param {string} [lastAgent] The agent of the last phase tab.
  * @returns {'off' | 'tab' | 'split'}
  */
-export function reviewPlacement(stages) {
+export function reviewPlacement(stages, lastAgent = stages.implement) {
   if (stages.review === false) return 'off';
-  return stages.review === stages.implement ? 'tab' : 'split';
+  return stages.review === lastAgent ? 'tab' : 'split';
+}
+
+/**
+ * @param {{ implement: string, implementAdvanced?: string }} stages
+ * @param {{ tasks?: { phases: { number: number }[] } | null, advancedPhases?: unknown } | null | undefined} docs
+ * @returns {string} The agent of the last phase tab of the feature, the tab that holds a review in the tab.
+ */
+export function lastPhaseAgentOf(stages, docs) {
+  const last = docs?.tasks?.phases?.at(-1);
+  return last ? phaseAgentOf(stages, docs, last.number) : stages.implement;
 }
 
 /**
@@ -542,7 +596,7 @@ export function setupStop(facts) {
   if (unset) return unset;
 
   // F5: the agent of every stage that the run still uses.
-  const missing = harnessStop(stagesInUse(facts), facts.harnesses);
+  const missing = harnessStop(stagesInUse(facts), facts.harnesses, config);
   if (missing) return missing;
 
   // F6
@@ -616,28 +670,47 @@ function orchestrationOf(facts) {
 export const LANE_REFUSED = 'lane-worktree-refused';
 
 /**
- * The project command of one agent (Decision 16): `agents.<id>.command` of
- * a valid orca.json, else null. The reader checked it by the launch-config
- * rule, so it is one line of safe words. It runs exactly as written.
+ * @param {import('./read.js').OrcaConfigRead | null | undefined} config
+ * @returns {Record<string, unknown> | null} The parsed root object of a valid orca.json, else null.
+ */
+function rootOf(config) {
+  return config && config.state === 'valid' ? config.config : null;
+}
+
+/**
+ * The launch command of one agent (Decision 16): the `command` of its entry
+ * of a valid orca.json, else the binary of its harness, then the words of
+ * its `args` (agentLaunch() of read.js). Null for an agent with no
+ * `command` and no `args`, which starts on the agent path. The reader
+ * checked it by the launch-config rule, so it is one line of safe words. It
+ * runs exactly as written.
+ *
+ * @param {import('./read.js').OrcaConfigRead | null | undefined} config
+ * @param {unknown} agent An agent name: a built-in id or a variant.
+ * @returns {string | null}
+ */
+export function projectCommandOf(config, agent) {
+  return agentLaunch(rootOf(config), agent)?.command ?? null;
+}
+
+/**
+ * The harness of one agent name: the name of a built-in id, the `harness`
+ * of a variant of a valid orca.json. Null for a name that the settings do
+ * not define.
  *
  * @param {import('./read.js').OrcaConfigRead | null | undefined} config
  * @param {unknown} agent
  * @returns {string | null}
  */
-export function projectCommandOf(config, agent) {
-  if (!config || config.state !== 'valid' || typeof agent !== 'string') return null;
-  const agents = /** @type {Record<string, any>} */ (config.config).agents;
-  if (agents === null || typeof agents !== 'object' || Array.isArray(agents)) return null;
-  const entry = Object.prototype.hasOwnProperty.call(agents, agent) ? agents[agent] : null;
-  const command = entry !== null && typeof entry === 'object' ? entry.command : undefined;
-  return typeof command === 'string' && command.length > 0 ? command : null;
+export function harnessOf(config, agent) {
+  return agentLaunch(rootOf(config), agent)?.harness ?? null;
 }
 
 /**
- * A start action names its path: `agent` (`worker-start --agent`), or
- * `command` (the project command of the agent, Decision 16). The say of the
- * command path names the command after the agent. Any other action, and
- * the say of the agent path, stay as they are.
+ * A start action names its harness and its path: `agent` (`worker-start
+ * --agent <harness>`), or `command` (the launch command of the agent,
+ * Decision 16). The say of the command path names the command after the
+ * agent. Any other action, and the say of the agent path, stay as they are.
  *
  * @param {{ config: import('./read.js').OrcaConfigRead }} facts
  * @param {Record<string, any>} action
@@ -645,14 +718,16 @@ export function projectCommandOf(config, agent) {
  */
 function withLaunchPath(facts, action) {
   if (action.action !== 'start') return action;
-  const command = projectCommandOf(facts.config, action.agent);
-  if (!command) return { ...action, path: 'agent', command: null };
+  const launch = agentLaunch(rootOf(facts.config), action.agent);
+  const harness = launch?.harness ?? null;
+  const command = launch?.command ?? null;
+  if (!command) return { ...action, harness, path: 'agent', command: null };
   const named = ` on ${action.agent}`;
   const at = action.say.indexOf(named);
   const how = ` with the project command "${command}"`;
   const say =
     at === -1 ? `${action.say}${how.replace(' with', ' It starts with')}.` : `${action.say.slice(0, at + named.length)}${how}${action.say.slice(at + named.length)}`;
-  return { ...action, say, path: 'command', command };
+  return { ...action, harness, say, path: 'command', command };
 }
 
 /**
@@ -672,12 +747,37 @@ function inboxDone(facts) {
 }
 
 /**
+ * The agent of one phase tab and of its fix tabs: `implementAdvanced` for a
+ * phase that the plan flags advanced, else `implement`.
+ *
  * @param {FeatureFacts} facts
- * @returns {boolean} The verify agent differs from the implement agent, so a verify tab runs.
+ * @param {number} phase
+ * @returns {string}
  */
-function verifySplit(facts) {
+function phaseAgent(facts, phase) {
+  return phaseAgentOf(orchestrationOf(facts).stages, facts.docs, phase);
+}
+
+/**
+ * A split verify: the verify agent differs from the agent that builds the
+ * phase, so a verify tab of the verify agent checks it. An advanced phase
+ * compares with `implementAdvanced`, the agent that its tab ran on.
+ *
+ * @param {FeatureFacts} facts
+ * @param {number} phase
+ * @returns {boolean}
+ */
+function verifySplit(facts, phase) {
+  return orchestrationOf(facts).stages.verify !== phaseAgent(facts, phase);
+}
+
+/**
+ * @param {FeatureFacts} facts
+ * @returns {'off' | 'tab' | 'split'} Where the cross-phase review of the feature runs, by the agent of its last phase.
+ */
+function reviewPlacementOf(facts) {
   const { stages } = orchestrationOf(facts);
-  return stages.verify !== stages.implement;
+  return reviewPlacement(stages, lastPhaseAgentOf(stages, facts.docs));
 }
 
 /**
@@ -700,28 +800,40 @@ function verifyRound(facts, phase) {
 }
 
 /**
- * A split verify still has work: a phase is open, or a complete phase has no
- * PASS verdict and no phase commit.
+ * @param {{ implement: string, implementAdvanced?: string }} stages
+ * @returns {boolean} `implementAdvanced` names an agent of its own, so an advanced phase uses one more agent.
+ */
+function advancedDiffers(stages) {
+  return typeof stages.implementAdvanced === 'string' && stages.implementAdvanced !== stages.implement;
+}
+
+/**
+ * A phase still has work for its tabs: it is open, or it is complete with
+ * no PASS verdict and no phase commit, so a verify tab or a fix tab can
+ * still run for it.
  *
- * @param {FeatureFacts} facts
+ * @param {DocsFacts} docs
+ * @param {string} feature
+ * @param {string[]} subjects The commit subjects of the run branch.
+ * @param {import('./read.js').TasksPhase} phase
  * @returns {boolean}
  */
-function verifyPending(facts) {
-  const subjects = facts.git?.subjects ?? [];
-  return (facts.docs.tasks?.phases ?? []).some(
-    (phase) =>
-      !isPhaseComplete(phase) ||
-      (verdictOf(facts, phase.number)?.verdict !== 'PASS' && !subjects.includes(phaseSubject(facts.feature, phase.number)))
+function phaseLive(docs, feature, subjects, phase) {
+  return (
+    !isPhaseComplete(phase) ||
+    (docs.phaseVerdicts?.[String(phase.number)]?.verdict !== 'PASS' && !subjects.includes(phaseSubject(feature, phase.number)))
   );
 }
 
 /**
  * The stages whose agent this run still uses (rule F5), in run order: the
  * plan while `implementation.md` or `tasks.md` is missing, the implement
- * stage always (the phases and the review fixes), a split review tab while
- * `code-review.md` is missing, and the docs tab until the record marks it.
- * A split verify (the verify agent differs from the implement agent) uses
- * its agent while a phase has no PASS and no phase commit.
+ * stage always (the phases, the review fixes, and the inbox), the
+ * `implementAdvanced` agent while a phase that the plan flags advanced has
+ * work, a split review tab while `code-review.md` is missing, and the docs
+ * tab until the record marks it. A split verify (the verify agent differs
+ * from the agent of a phase) uses its agent while such a phase has no PASS
+ * and no phase commit.
  *
  * @param {FeatureFacts} facts
  * @returns {{ stage: string, agent: string }[]}
@@ -735,12 +847,20 @@ function stagesInUse(facts) {
     used.push({ stage: 'plan', agent: stages.plan });
   }
   used.push({ stage: 'implement', agent: stages.implement });
-  if (verifySplit(facts) && !docsDone(facts) && verifyPending(facts)) used.push({ stage: 'verify', agent: stages.verify });
-  if (reviewPlacement(stages) === 'split' && !docs.has.codeReview) {
+  // A complete phase with no PASS needs no tab after the docs tab ran: the end stages passed its point.
+  const done = docsDone(facts);
+  const live = (docs.tasks?.phases ?? []).filter(
+    (phase) => !isPhaseComplete(phase) || (!done && phaseLive(docs, facts.feature, facts.git?.subjects ?? [], phase))
+  );
+  if (advancedDiffers(stages) && live.some((phase) => isAdvancedPhase(docs, phase.number))) {
+    used.push({ stage: 'implementAdvanced', agent: stages.implementAdvanced });
+  }
+  if (!done && live.some((phase) => verifySplit(facts, phase.number))) used.push({ stage: 'verify', agent: stages.verify });
+  if (reviewPlacementOf(facts) === 'split' && !docs.has.codeReview) {
     used.push({ stage: 'review', agent: /** @type {string} */ (stages.review) });
   }
   used.push(...stepsInUse(facts));
-  if (!docsDone(facts)) used.push({ stage: 'docs', agent: stages.docs });
+  if (!done) used.push({ stage: 'docs', agent: stages.docs });
   return used;
 }
 
@@ -1115,7 +1235,7 @@ function waitAction(facts, active) {
  * nothing.
  *
  * @param {{ feature: string, flags?: FeatureFacts['flags'], target?: RunTarget, config?: FeatureFacts['config'] }} facts
- * @returns {{ seconds: number, statusEveryMinutes: number, run: string[] }}
+ * @returns {{ seconds: number, statusEveryMinutes: number, run: string[], wait: string[] }}
  */
 function timerOf(facts) {
   const args = targetArgs(facts);
@@ -1124,10 +1244,13 @@ function timerOf(facts) {
   // A stop request holds on every later call, the timer call too.
   const stop = facts.flags?.stop === true ? ['--stop'] : [];
   const settings = facts.config && /** @type {any} */ (facts.config).orchestration;
+  const seconds = typeof settings?.backstopSeconds === 'number' ? settings.backstopSeconds : DSH_TIMER_SECONDS;
   return {
-    seconds: typeof settings?.backstopSeconds === 'number' ? settings.backstopSeconds : DSH_TIMER_SECONDS,
+    seconds,
     statusEveryMinutes: typeof settings?.statusEveryMinutes === 'number' ? settings.statusEveryMinutes : STATUS_EVERY_MINUTES,
     run: ['next', ...run, '--wake', TIMER_WAKE, ...stop],
+    // Fix 14: the timer itself. It ends early on run mail that Orca holds while it runs.
+    wait: ['timer', ...run, '--seconds', String(seconds)],
   };
 }
 
@@ -1294,7 +1417,10 @@ export function wantsOpenQuestions(flags, active, worker) {
   if (!active || flags.stop === true || typeof active.runId !== 'string' || active.runId === '') return false;
   if (lostWakes(flags, active, 'worker_done').length > 0) return false;
   if (worker?.state === 'idle') return true;
-  return worker?.state === 'busy' && staleTurn(flags, worker);
+  // Fix 13: a busy tab can wait on its own question too. A dsh tab runs `ask --wait` as a foreground command
+  // while its subagent works, so Orca shows it as working, and Orca can hold the question without a wake.
+  // So a judging call (the timer wake, or an escalation wake for the tab) reads the run mail of a busy tab.
+  return worker?.state === 'busy' && (staleTurn(flags, worker) || judgedFor(flags, active));
 }
 
 /**
@@ -1365,8 +1491,9 @@ function staleTurnAction(facts, active, worker) {
 /**
  * Whether the escalation wake for this tab says that its turn ended on an
  * error (`--stop-reason errored`, from the `stopReason` of the Orca message).
- * A dsh tab in that state does not resume on its own when its subagent
- * reports, so rule A4 sends it the resume text in place of the dsh wait.
+ * A dsh or Antigravity tab in that state does not resume on its own when its
+ * subagent reports, so rule A4 sends it the resume text in place of the
+ * child wait.
  *
  * @param {FeatureFacts['flags']} flags
  * @param {Record<string, any>} active
@@ -1379,37 +1506,45 @@ function erroredFor(flags, active) {
 }
 
 /**
- * Rule A4 reads the child-activity fact (fix 2) of an idle dsh tab only, on
- * an escalation wake for that tab or on a fresh call. steps.js asks this
- * before it reads the dsh home, so no other path reads a file. A stop
- * request needs no fact: rule F12 runs first.
+ * Rule A4 reads the child-activity fact (fix 2) of an idle tab whose
+ * harness is a CHILD_WAIT_AGENTS id only, on an escalation wake for that tab
+ * or on a fresh call. The harness of a tab of an agent variant is the
+ * harness of the variant (harnessOfTab()). steps.js asks this before it
+ * reads the dsh home or the Antigravity data folder, so no other path reads
+ * a file. A stop request needs no fact: rule F12 runs first.
  *
  * @param {FeatureFacts['flags']} flags
  * @param {Record<string, any> | null | undefined} active
  * @param {{ state: WorkerState } | null | undefined} worker
+ * @param {import('./read.js').OrcaConfigRead | null} [config] The settings, for a record that holds no harness.
  * @returns {boolean}
  */
-export function wantsDshChild(flags, active, worker) {
-  if (!active || active.agent !== 'dsh' || worker?.state !== 'idle' || flags.stop === true) return false;
+export function wantsChildFact(flags, active, worker, config = null) {
+  if (!active || !childWaits(active, config) || flags.stop === true) return false;
+  // Fix 15: a busy tab whose turn reads as stale can wait on its own helper too. An Antigravity lead
+  // runs `invoke_subagent`, and Orca shows the lead busy and quiet while the helper works.
+  if (worker?.state === 'busy') return staleTurn(flags, /** @type {WorkerFact} */ (worker));
+  if (worker?.state !== 'idle') return false;
   return flags.fresh === true || judgedFor(flags, active);
 }
 
 /**
- * Rule A4 reads the undelivered mail (fix 7) of a dsh tab that is idle or
- * busy, on every call. A dsh lead that started a helper through Orca and
- * ended its turn waits for the report of the helper, and Orca holds that
- * report until the next turn of the lead, which never comes. Orca can show
- * such a tab as busy. Only a dsh tab reads its mail: the delegate term of
- * every other harness returns in the same turn. A stop request needs no
- * fact: rule F12 runs first.
+ * Rule A4 reads the undelivered mail (fix 7) of a tab whose harness is a
+ * CHILD_WAIT_AGENTS id, idle or busy, on every call. A dsh or Antigravity
+ * lead that started a helper through Orca and ended its turn waits for the
+ * report of the helper, and Orca holds that report until the next turn of
+ * the lead, which never comes. Orca can show such a tab as busy. Only such a
+ * tab reads its mail: the delegate term of every other harness returns in
+ * the same turn. A stop request needs no fact: rule F12 runs first.
  *
  * @param {FeatureFacts['flags']} flags
  * @param {Record<string, any> | null | undefined} active
  * @param {{ state: WorkerState } | null | undefined} worker
+ * @param {import('./read.js').OrcaConfigRead | null} [config] The settings, for a record that holds no harness.
  * @returns {boolean}
  */
-export function wantsPendingMail(flags, active, worker) {
-  if (!active || active.agent !== 'dsh' || flags.stop === true) return false;
+export function wantsPendingMail(flags, active, worker, config = null) {
+  if (!active || !childWaits(active, config) || flags.stop === true) return false;
   return worker?.state === 'idle' || worker?.state === 'busy';
 }
 
@@ -1482,18 +1617,18 @@ export function sendCounts(active, reason, open) {
 }
 
 /**
- * Rule A4, fix 2: an idle dsh tab with open work whose subagent session
- * still writes. dsh brings the result of the subagent in as a new turn, so
- * the run sends nothing and counts no escalation. The tab reports when its
- * work is done.
+ * Rule A4, fix 2: an idle dsh or Antigravity tab with open work whose
+ * subagent still writes. The harness brings the result of the subagent in
+ * as a new turn, so the run sends nothing and counts no escalation. The tab
+ * reports when its work is done.
  *
  * @param {FeatureFacts} facts
  * @param {Record<string, any>} active
  * @param {WorkerFact} worker
  * @returns {Record<string, any>}
  */
-function dshWaitAction(facts, active, worker) {
-  return { ...waitAction(facts, active), say: DSH_WAIT_SAY, detail: [...(worker.child?.detail ?? [])] };
+function childWaitAction(facts, active, worker) {
+  return { ...waitAction(facts, active), say: childWaitSay(active.agent), detail: [...(worker.child?.detail ?? [])] };
 }
 
 /**
@@ -1757,12 +1892,17 @@ function activeRule(facts) {
 
   switch (worker.state) {
     case 'busy':
-      // Fix 7: a dsh tab that Orca shows as busy, with mail that it never got, gets the send.
+      // Fix 13: a busy tab that asked a question with no answer waits on the coordinator. Show the question.
+      if (openQuestionsOf(worker) > 0) return questionAction(facts, active, worker);
+      // Fix 7: a dsh or Antigravity tab that Orca shows as busy, with mail that it never got, gets the send.
       if (pendingMailOf(worker) > 0) return pendingMailAction(facts, active, worker);
       // Fix 8: a turn that ended with no Stop hook (an interrupt) shows as busy for ever. It is idle.
       // Fix 9: unless it asked a question that has no answer yet: it waits on the coordinator.
       if (staleTurn(facts.flags, worker)) {
-        return openQuestionsOf(worker) > 0 ? questionAction(facts, active, worker) : staleTurnAction(facts, active, worker);
+        if (openQuestionsOf(worker) > 0) return questionAction(facts, active, worker);
+        // Fix 15: a quiet lead whose helper still writes is not stale. It waits on the helper.
+        if (childWaits(active, facts.config) && worker.child?.active === true) return childWaitAction(facts, active, worker);
+        return staleTurnAction(facts, active, worker);
       }
       // A1, then A2. A busy tab after an escalation is a false stop, so it waits.
       if (facts.flags.fresh) {
@@ -1797,7 +1937,7 @@ function activeRule(facts) {
         const large = active.stage === 'inbox' && largeChangesSince(facts.docs, active.closedLarge).length > 0;
         // The slice block of a phase tab that verifies itself: a verdict that is not PASS or BLOCKED holds it back.
         const fact = isPhase ? verdictOf(facts, active.phase) : null;
-        const shown = isPhase && !verifySplit(facts) && (fact === null || fact.verdict === null || fact.verdict === 'PASS');
+        const shown = isPhase && !verifySplit(facts, active.phase) && (fact === null || fact.verdict === null || fact.verdict === 'PASS');
         return {
           schema: SCHEMA,
           action: 'close',
@@ -1853,11 +1993,11 @@ function activeRule(facts) {
       const escalated = escalatedFor(facts.flags, active);
       if (!judgedFor(facts.flags, active) && !facts.flags.fresh) return waitAction(facts, active);
       const check = doneCheck(feature, facts.docs, active);
-      // Fix 2: a dsh tab with open work whose subagent session still writes waits on that subagent.
+      // Fix 2: a dsh or Antigravity tab with open work whose subagent still writes waits on that subagent.
       // Not when the escalation says the turn ended on an error: the result of the subagent does not
       // restart a turn that failed, and Orca reports no later idle turn, so the run would wait forever.
-      if (check?.pass === false && active.agent === 'dsh' && worker.child?.active === true && !erroredFor(facts.flags, active)) {
-        return dshWaitAction(facts, active, worker);
+      if (check?.pass === false && childWaits(active, facts.config) && worker.child?.active === true && !erroredFor(facts.flags, active)) {
+        return childWaitAction(facts, active, worker);
       }
       // Fix 2: open items that dropped since the last escalation send start the count again.
       if (escalationsOf(active, check ? check.open.length : null) >= ESCALATION_CAP) {
@@ -2172,7 +2312,7 @@ export function doneCheck(feature, docs, active) {
  * @returns {{ placement: 'off' | 'tab' | 'split', state: 'off' | 'missing' | 'error' | 'open' | 'closed' }}
  */
 function reviewState(facts) {
-  const placement = reviewPlacement(orchestrationOf(facts).stages);
+  const placement = reviewPlacementOf(facts);
   const { docs } = facts;
   if (placement === 'off') return { placement, state: 'off' };
   if (!docs.has.codeReview) return { placement, state: 'missing' };
@@ -2245,7 +2385,9 @@ function planRule(facts) {
 }
 
 /**
- * The start action of the verify tab or of a fix tab of one phase.
+ * The start action of the verify tab or of a fix tab of one phase. A fix
+ * tab runs on the agent of the phase: `implementAdvanced` for a phase that
+ * the plan flags advanced, else `implement`.
  *
  * @param {FeatureFacts} facts
  * @param {{ number: number }} phase
@@ -2255,7 +2397,7 @@ function planRule(facts) {
  */
 function verifyStartAction(facts, phase, stage, round = 0) {
   const { stages } = orchestrationOf(facts);
-  const agent = stage === 'verify' ? stages.verify : stages.implement;
+  const agent = stage === 'verify' ? stages.verify : phaseAgent(facts, phase.number);
   const n = phase.number;
   const base = {
     schema: SCHEMA,
@@ -2271,7 +2413,7 @@ function verifyStartAction(facts, phase, stage, round = 0) {
   if (stage === 'verify') {
     return { ...base, say: `Start the verify tab of Phase ${n} of ${facts.feature} on ${agent}.` };
   }
-  const verifies = !verifySplit(facts);
+  const verifies = !verifySplit(facts, n);
   return {
     ...base,
     round,
@@ -2297,7 +2439,7 @@ function verifyStartAction(facts, phase, stage, round = 0) {
 function verifyGate(facts, phase) {
   const { feature } = facts;
   const n = phase.number;
-  const split = verifySplit(facts);
+  const split = verifySplit(facts, n);
   const fact = verdictOf(facts, n);
   const verdict = fact?.verdict ?? null;
   if (verdict === 'PASS') return null;
@@ -2378,7 +2520,6 @@ function verifyGate(facts, phase) {
 function phaseRule(facts) {
   const { feature, git } = facts;
   const orchestration = orchestrationOf(facts);
-  const agent = orchestration.stages.implement;
   const phases = facts.docs.tasks?.phases ?? [];
   const review = reviewState(facts);
   const endStarted =
@@ -2389,10 +2530,13 @@ function phaseRule(facts) {
     const reviewHere = review.placement === 'tab' && i === phases.length - 1;
     if (reviewHere && isPhaseComplete(phase) && review.state === 'error') return reviewUnreadable(facts);
     if (!isPhaseComplete(phase) || (reviewHere && review.state !== 'closed')) {
+      // A phase that the plan flags for an advanced dev agent builds on `implementAdvanced`.
+      const agent = phaseAgent(facts, phase.number);
+      const advanced = agent !== orchestration.stages.implement ? ' (an advanced phase)' : '';
       return {
         schema: SCHEMA,
         action: 'start',
-        say: `Start the Phase ${phase.number} tab of ${feature} on ${agent}${reviewHere ? ', with the cross-phase review' : ''}.`,
+        say: `Start the Phase ${phase.number} tab of ${feature} on ${agent}${advanced}${reviewHere ? ', with the cross-phase review' : ''}.`,
         run: ['start', ...targetArgs(facts), '--stage', 'phase', '--phase', String(phase.number)],
         feature,
         stage: 'phase',
@@ -2578,13 +2722,13 @@ function summaryList(items) {
  */
 function reviewLine(facts) {
   const { stages } = orchestrationOf(facts);
-  const placement = reviewPlacement(stages);
+  const placement = reviewPlacementOf(facts);
   if (placement === 'off') return 'Review: off (stages.review is false).';
   const parsed = facts.docs.review;
   const count = parsed ? `${countText(parsed.total, 'finding')}, ${parsed.closed} closed` : 'no code-review.md';
   if (placement === 'tab') {
     const last = facts.docs.tasks?.phases.at(-1);
-    return `Review: in the ${last ? `Phase ${last.number} ` : 'last phase '}tab on ${stages.implement}, ${count}.`;
+    return `Review: in the ${last ? `Phase ${last.number} ` : 'last phase '}tab on ${lastPhaseAgentOf(stages, facts.docs)}, ${count}.`;
   }
   const subject = reviewSubject(facts.feature);
   const commit = facts.git.subjects.includes(subject) ? ` Committed as "${subject}".` : '';
@@ -2971,8 +3115,9 @@ function asEpicAction(action, epic) {
 
 /**
  * The stages whose agent the epic run still uses (rule E5): the stages of
- * every feature that builds, and the docs agent until the epic docs are
- * done.
+ * every feature that builds, the `implementAdvanced` agent while a phase
+ * that a plan flags advanced has work, and the docs agent until the epic
+ * docs are done.
  *
  * @param {EpicFacts} facts
  * @returns {{ stage: string, agent: string }[]}
@@ -2984,7 +3129,15 @@ function epicStagesInUse(facts) {
   const used = [];
   if (open.some((entry) => !entry.docs.has.implementation || !entry.docs.has.tasks)) used.push({ stage: 'plan', agent: stages.plan });
   if (open.length > 0) used.push({ stage: 'implement', agent: stages.implement });
-  if (reviewPlacement(stages) === 'split' && open.some((entry) => !entry.docs.has.codeReview)) {
+  const advanced = open.some((entry) =>
+    (entry.docs.tasks?.phases ?? []).some(
+      (phase) => isAdvancedPhase(entry.docs, phase.number) && phaseLive(entry.docs, entry.path, entry.subjects ?? [], phase)
+    )
+  );
+  if (advancedDiffers(stages) && advanced) {
+    used.push({ stage: 'implementAdvanced', agent: stages.implementAdvanced });
+  }
+  if (open.some((entry) => reviewPlacement(stages, lastPhaseAgentOf(stages, entry.docs)) === 'split' && !entry.docs.has.codeReview)) {
     used.push({ stage: 'review', agent: /** @type {string} */ (stages.review) });
   }
   const marks = stepMarks(facts);
@@ -3060,7 +3213,7 @@ export function epicSetupStop(facts) {
   }
 
   // E5
-  const missing = harnessStop(epicStagesInUse(facts), facts.harnesses);
+  const missing = harnessStop(epicStagesInUse(facts), facts.harnesses, facts.config);
   if (missing) return missing;
 
   // E6

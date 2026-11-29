@@ -190,7 +190,18 @@ var LAUNCH_COMMANDS = [
   { command: "proceed", scope: "feature", family: "implement", agent: "dsh", buttonPlace: "Feature view" },
   { command: "fix-feature", scope: "feature", family: "implement", agent: "dsh", buttonPlace: "Feature view" }
 ];
-var AGENT_IDS = ["claude", "dsh"];
+var AGENT_IDS = ["claude", "dsh", "antigravity"];
+var HARNESS_BINARIES = {
+  claude: "claude",
+  dsh: "dsh",
+  antigravity: "agy"
+};
+var AGENT_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+var MAX_AGENTS = 32;
+var MAX_AGENT_ARGS = 32;
+function isAgentName(value) {
+  return typeof value === "string" && (AGENT_IDS.includes(value) || AGENT_NAME_PATTERN.test(value));
+}
 var SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 function isTarget(scope, target) {
   if (target === "") {
@@ -238,7 +249,7 @@ function parseLaunchBody(value) {
   if (!row) {
     return { ok: false };
   }
-  if (!AGENT_IDS.includes(agent)) {
+  if (!isAgentName(agent)) {
     return { ok: false };
   }
   let normalizedTarget = "";
@@ -255,12 +266,31 @@ function parseLaunchBody(value) {
 var ORCA_JSON_REL = ".beast-mode/orca.json";
 var ORCA_JSON_MAX_BYTES = 65536;
 var MAX_ORCA_PROBLEMS = 20;
-var COMMAND_WORD_PATTERN = /^[A-Za-z0-9._/~:@+-]+$/;
+var COMMAND_WORD_PATTERN = /^[A-Za-z0-9._/~:@+,-]+$/;
+var FLAG_WORD_PATTERN = /^-[A-Za-z0-9._/~:@+,=-]+$/;
+var MAX_COMMAND = 200;
+var PATH_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+var MAX_PATH_KEY = 64;
+function isCommandWord(word) {
+  return typeof word === "string" && (COMMAND_WORD_PATTERN.test(word) || FLAG_WORD_PATTERN.test(word));
+}
 function isCustomCommand(text) {
-  if (text.length < 1 || text.length > 200) {
+  if (typeof text !== "string" || text.length < 1 || text.length > MAX_COMMAND) {
     return false;
   }
-  return text.split(" ").every((word) => COMMAND_WORD_PATTERN.test(word));
+  return text.split(" ").every((word) => isCommandWord(word));
+}
+function keyPath(base, key) {
+  const shown = key.length > MAX_PATH_KEY ? `${key.slice(0, MAX_PATH_KEY)}...` : key;
+  return shown === key && PATH_KEY_PATTERN.test(key) ? `${base}.${key}` : `${base}[${JSON.stringify(shown)}]`;
+}
+function joinedLaunch(entry, harness) {
+  const words = Array.isArray(entry.args) ? entry.args : [];
+  if (!("command" in entry) && words.length === 0) {
+    return null;
+  }
+  const head = "command" in entry ? entry.command : HARNESS_BINARIES[harness];
+  return [head, ...words].join(" ");
 }
 function parseOrcaConfig(text) {
   if (text === null) {
@@ -295,25 +325,46 @@ function parseOrcaConfig(text) {
     if (!isPlainObject(config.agents)) {
       problem("agents-not-object", "$.agents");
     } else {
-      for (const agent of AGENT_IDS) {
-        const entry = config.agents[agent];
-        if (entry === void 0) {
+      const agents = config.agents;
+      const names = Object.keys(agents);
+      if (names.length > MAX_AGENTS) {
+        problem("agents-too-many", "$.agents");
+      }
+      for (const name of names.slice(0, MAX_AGENTS)) {
+        const at = keyPath("$.agents", name);
+        if (!AGENT_NAME_PATTERN.test(name)) {
+          problem("agent-name", at);
           continue;
         }
+        const entry = agents[name];
         if (!isPlainObject(entry)) {
-          problem("agent-not-object", `$.agents.${agent}`);
+          problem("agent-not-object", at);
           continue;
         }
         const record = entry;
-        if ("env" in record) {
-          problem("agent-env", `$.agents.${agent}.env`);
+        const builtIn = AGENT_IDS.includes(name);
+        const harnessOk = builtIn ? !("harness" in record) || record.harness === name : AGENT_IDS.includes(record.harness);
+        if (!harnessOk) {
+          problem("agent-harness", `${at}.harness`);
         }
-        if ("args" in record) {
-          problem("agent-args", `$.agents.${agent}.args`);
+        if ("env" in record) {
+          problem("agent-env", `${at}.env`);
+        }
+        const args = record.args;
+        const argsOk = !("args" in record) || Array.isArray(args) && args.length <= MAX_AGENT_ARGS && args.every((word) => isCommandWord(word));
+        if (!argsOk) {
+          problem("agent-args", `${at}.args`);
         }
         const command = record.command;
-        if ("command" in record && !(typeof command === "string" && isCustomCommand(command))) {
-          problem("agent-command", `$.agents.${agent}.command`);
+        const commandOk = !("command" in record) || typeof command === "string" && isCustomCommand(command);
+        if (!commandOk) {
+          problem("agent-command", `${at}.command`);
+        }
+        if (harnessOk && argsOk && commandOk) {
+          const launch = joinedLaunch(record, builtIn ? name : record.harness);
+          if (launch !== null && launch.length > MAX_COMMAND) {
+            problem("agent-command", at);
+          }
         }
       }
     }
@@ -327,7 +378,7 @@ function parseOrcaConfig(text) {
         if (mapped === void 0) {
           continue;
         }
-        if (typeof mapped !== "string" || !AGENT_IDS.includes(mapped)) {
+        if (!isAgentRef(config, mapped)) {
           problem("command-agent", `$.commands.${row.command}`);
         }
       }
@@ -338,22 +389,44 @@ function parseOrcaConfig(text) {
   }
   return { state: "valid", config };
 }
-function customCommand(config, agent) {
-  if (config === null) {
+function isAgentRef(config, value) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (AGENT_IDS.includes(value)) {
+    return true;
+  }
+  return AGENT_NAME_PATTERN.test(value) && isPlainObject(config.agents) && hasOwn(config.agents, value);
+}
+function agentLaunch(config, name) {
+  if (typeof name !== "string") {
     return null;
   }
-  const agents = config.agents;
-  if (!isPlainObject(agents)) {
-    return null;
+  const agents = config !== null && isPlainObject(config.agents) ? config.agents : null;
+  const entry = agents !== null && hasOwn(agents, name) ? agents[name] : void 0;
+  const builtIn = AGENT_IDS.includes(name);
+  if (!builtIn) {
+    if (!AGENT_NAME_PATTERN.test(name) || !isPlainObject(entry)) {
+      return null;
+    }
+    if (!AGENT_IDS.includes(entry.harness)) {
+      return null;
+    }
   }
-  const entry = agents[agent];
+  const harness = builtIn ? name : entry.harness;
   if (!isPlainObject(entry)) {
-    return null;
+    return { name, harness, command: null };
   }
-  const command = entry.command;
-  return typeof command === "string" && isCustomCommand(command) ? command : null;
+  const record = entry;
+  const words = Array.isArray(record.args) ? record.args : [];
+  const commandOk = !("command" in record) || typeof record.command === "string" && isCustomCommand(record.command);
+  const text = commandOk && words.every((word) => isCommandWord(word)) ? joinedLaunch(record, harness) : null;
+  return { name, harness, command: text !== null && isCustomCommand(text) ? text : null };
 }
 function checkRequestedAgent(config, command, agent) {
+  if (agentLaunch(config, agent) === null) {
+    return false;
+  }
   if (config === null) {
     return true;
   }
@@ -362,7 +435,7 @@ function checkRequestedAgent(config, command, agent) {
     return true;
   }
   const mapped = commands[command];
-  if (typeof mapped !== "string" || !AGENT_IDS.includes(mapped)) {
+  if (typeof mapped !== "string" || agentLaunch(config, mapped) === null) {
     return true;
   }
   return mapped === agent;
@@ -372,6 +445,9 @@ function findCommand(command) {
 }
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function hasOwn(object, key) {
+  return Object.prototype.hasOwnProperty.call(object, key);
 }
 
 // web/src/backend/launch/route.ts
@@ -523,7 +599,8 @@ function createLaunchRoute(options = {}) {
       });
     }
     const config = parsed.state === "valid" ? parsed.config : null;
-    if (!checkRequestedAgent(config, body.command.command, body.agent)) {
+    const launch = checkRequestedAgent(config, body.command.command, body.agent) ? agentLaunch(config, body.agent) : null;
+    if (launch === null) {
       return refusal(409, "The project file names another agent for this command", "config-changed");
     }
     const cliCall = async (args2, timeoutMs) => {
@@ -577,7 +654,7 @@ function createLaunchRoute(options = {}) {
       }
     };
     const prompt = buildPrompt(body.command.command, body.target);
-    const custom2 = customCommand(config, body.agent);
+    const custom2 = launch.command;
     if (custom2 !== null) {
       const create = await cliCall(
         ["terminal", "create", "--worktree", `path:${checkout}`, "--command", custom2, "--json"],
@@ -623,7 +700,7 @@ function createLaunchRoute(options = {}) {
       "agent",
       "launch",
       "--agent",
-      body.agent,
+      launch.harness,
       "--worktree",
       `path:${checkout}`,
       "--prompt",

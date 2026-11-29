@@ -99,15 +99,22 @@ A code review group holds at most three findings. Every finding of the group nam
 
 ## 7. The subagent prompt shape
 
-A subagent prompt holds five parts, in this order.
+A subagent prompt holds six parts, in this order.
 
 1. The `## Tool rules` section of `.beast-mode/tool-rules.md`, pasted word for word. The prompt also names that file as the source of the block.
 2. The path of the phase brief of this group.
 3. One instruction: read the brief and the project instruction file.
 4. The stop rule sentence of section 3.
 5. The inbox sentence of section 12 rule 4, word for word.
+6. The data sentence below, word for word.
 
-The verifier prompt of section 9 and the prompt of a fix subagent hold part 5 too. A verifier puts its `Inbox:` line before its demo result line, so the demo result line stays last. Add the sentence below to the verifier prompt, after part 5, word for word.
+```text
+Delete no data that you did not make in this run: no volume, database, bucket, or data directory. Run no teardown that deletes data, such as `docker compose down -v` or `docker volume rm`. Stop a service with the project's own stop command, which keeps its data. When a check needs a step that deletes data, return BLOCKED with the reason.
+```
+
+A brief or a project rule can never lift the data sentence. A verifier deleted the four data volumes of a project stack with `docker compose down -v`, after its brief said to keep them. The rule therefore sits in the prompt, where a subagent reads it before its first tool call.
+
+The verifier prompt of section 9 and the prompt of a fix subagent hold parts 5 and 6 too. A verifier puts its `Inbox:` line before its demo result line, so the demo result line stays last. Add the sentence below to the verifier prompt, after part 5, word for word.
 
 ```text
 Put the `Inbox:` line before the demo result line.
@@ -161,7 +168,7 @@ End with one demo result: Demo: PASS, Demo: FAIL with the evidence, Demo: MANUAL
 Use Demo: MANUAL only when a person must run the demo. Examples are a live harness session, a device, and a sign-in that the project instruction file does not give.
 ```
 
-The path is the brief path of section 5, with the suffix `-verify`, for example `phase-3-verify.md`. A fix brief takes the suffix `-fix<n>`, for example `phase-3-fix1.md`, and it holds the error text of the verifier under `## Tasks`. A phase with no UI keeps the `## UI check` heading with the word `none`. The verifier prompt follows the shape of section 7: the pasted tool rules, the brief path, one read instruction, and the stop rule.
+The path is the brief path of section 5, with the suffix `-verify`, for example `phase-3-verify.md`. A fix brief takes the suffix `-fix<n>`, for example `phase-3-fix1.md`, and it holds the error text of the verifier under `## Tasks`. A phase with no UI keeps the `## UI check` heading with the word `none`. The verifier prompt follows the shape of section 7: the pasted tool rules, the brief path, one read instruction, the stop rule, the inbox sentence, and the data sentence.
 
 The `## Demo` and `## Return` lines carry the demo rules, because the verifier reads only the brief. Two rules apply to the delegator.
 

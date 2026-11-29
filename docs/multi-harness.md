@@ -1,6 +1,6 @@
 # Beast Mode — Several Harnesses on One Project
 
-Beast Mode installs into the same project for more than one agent harness — Claude Code and DeepSeek Harness (dsh), for example. Each harness gets its own rendered tree. One shared directory, `.beast-mode/`, serves every harness that this project holds.
+Beast Mode installs into the same project for more than one agent harness — Claude Code, DeepSeek Harness (dsh), and the Google Antigravity CLI, for example. Each harness gets its own rendered tree. One shared directory, `.beast-mode/`, serves every harness that this project holds.
 
 ---
 
@@ -13,7 +13,9 @@ Beast Mode installs into the same project for more than one agent harness — Cl
 │   └── harness.md        # the composed glossary, one section per harness
 ├── .claude/               # Claude Code only
 │   └── skills/<name>/SKILL.md
-└── .agents/                # dsh only
+├── .agents/                # dsh only
+│   └── skills/<name>/SKILL.md
+└── .agent/                 # Antigravity only
     └── skills/<name>/SKILL.md
 ```
 
@@ -152,7 +154,11 @@ Put shared project guidance in `AGENTS.md` at the project root. Add one line to 
 @AGENTS.md
 ```
 
-Claude Code expands that import. dsh reads both files and drops a byte-identical duplicate, so the guidance stays in one place and the second file stays one line long. Beast Mode writes neither file.
+Claude Code expands that import. dsh reads both files and drops a byte-identical duplicate, so the guidance stays in one place and the second file stays one line long. Antigravity reads `AGENTS.md` (and `GEMINI.md`) on its own. Beast Mode writes none of these files.
+
+## dsh and Antigravity side by side
+
+Antigravity reads workspace skills from `.agent/skills/` and from `.agents/skills/`, the dsh root. On a duplicate name the `.agent/` copy wins (measured on agy 1.5.18), so a project that holds both installs runs the Antigravity copy of each command in `agy` and the dsh copy in dsh. The Antigravity adapter check reports a skill of the same name under `_agent/` or `_agents/`, the two other roots that Antigravity reads, because their precedence is not documented.
 
 ---
 

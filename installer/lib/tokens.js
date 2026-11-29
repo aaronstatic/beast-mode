@@ -277,7 +277,7 @@ function formatCreated(created) {
 const COLUMNS = [
   { head: 'created', width: 16, align: 'left', cell: (s) => formatCreated(s.created) },
   { head: 'id', width: 14, align: 'left', cell: (s) => s.id },
-  { head: 'harness', width: 8, align: 'left', cell: (s) => s.harness ?? '-' },
+  { head: 'harness', width: 11, align: 'left', cell: (s) => s.harness ?? '-' },
   { head: 'kind', width: 8, align: 'left', cell: (s) => s.kind },
   { head: 'model', width: 22, align: 'left', cell: (s) => s.model },
   { head: 'steps', width: 6, align: 'right', cell: (s) => String(s.steps) },

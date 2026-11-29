@@ -19,7 +19,17 @@ import * as manifestLib from '../manifest.js';
 import * as marker from '../marker.js';
 import { render } from '../plan.js';
 import { readSource } from '../source.js';
-import { AGENT_IDS, NUMBER_SETTINGS, ORCA_JSON_MAX_BYTES, ORCA_JSON_REL, parseOrcaConfig, readOrcaConfig, writeFileAtomic } from './read.js';
+import {
+  AGENT_IDS,
+  HARNESS_BINARIES,
+  NUMBER_SETTINGS,
+  ORCA_JSON_MAX_BYTES,
+  ORCA_JSON_REL,
+  agentLaunch,
+  parseOrcaConfig,
+  readOrcaConfig,
+  writeFileAtomic,
+} from './read.js';
 import { call, orcaCalls } from './exec.js';
 
 /** The `.beast-mode` folder, relative to the project root. */
@@ -111,14 +121,14 @@ export function findOnPath(command, env, platform) {
 // ---------------------------------------------------------------------------
 
 /**
- * @param {Record<string, any> | undefined} commands The `commands` object of the file.
+ * @param {Record<string, any>} config The parsed root object of the file.
  * @param {string} name A launch command, for example "plan-feature".
- * @returns {string | null} The mapped agent id when it is a known one, else null.
+ * @returns {string | null} The mapped agent when it is a built-in id or a variant of `agents`, else null.
  */
-function launchAgent(commands, name) {
-  if (!isPlainObject(commands)) return null;
-  const value = commands[name];
-  return typeof value === 'string' && AGENT_IDS.includes(value) ? value : null;
+function launchAgent(config, name) {
+  if (!isPlainObject(config.commands)) return null;
+  const value = config.commands[name];
+  return typeof value === 'string' && agentLaunch(config, value) !== null ? value : null;
 }
 
 /**
@@ -159,23 +169,39 @@ export function readConfigFacts(projectRoot) {
     orchestration: isPlainObject(raw) ? raw : null,
     resolved: read.orchestration,
     launchTable: {
-      plan: launchAgent(read.config.commands, 'plan-feature'),
-      implement: launchAgent(read.config.commands, 'autorun-feature'),
+      plan: launchAgent(read.config, 'plan-feature'),
+      implement: launchAgent(read.config, 'autorun-feature'),
     },
     agents: isPlainObject(read.config.agents) ? read.config.agents : {},
   };
 }
 
 /**
- * @param {Record<string, any>} agents The `agents` object of the file.
- * @param {string} id
- * @returns {string} The first word of `agents.<id>.command`, else the id.
+ * The binary of an agent id whose binary takes another name. Orca launches
+ * the Antigravity CLI as `agy` (its `detectCmd`), not as `antigravity`.
+ * Every other id is its own binary name (HARNESS_BINARIES of read.js holds
+ * all three).
+ *
+ * @type {Readonly<Record<string, string>>}
  */
-function agentCommand(agents, id) {
-  const entry = agents[id];
-  const text = isPlainObject(entry) && typeof entry.command === 'string' ? entry.command.trim() : '';
-  const word = text.split(' ')[0];
-  return word.length > 0 ? word : id;
+export const AGENT_BINARIES = Object.freeze({ antigravity: 'agy' });
+
+/**
+ * The binary that the PATH check of `/orca-setup` looks for: the first word
+ * of the launch command of the agent (the `command` of its entry, else the
+ * binary of its harness, then its `args`), else the binary of its harness.
+ * A built-in id and a variant of `agents` both answer.
+ *
+ * @param {Record<string, any>} agents The `agents` object of the file.
+ * @param {string} name An agent name: a built-in id or a variant.
+ * @returns {string}
+ */
+export function agentCommand(agents, name) {
+  const launch = agentLaunch({ agents }, name);
+  const word = typeof launch?.command === 'string' ? launch.command.split(' ')[0] : '';
+  if (word.length > 0) return word;
+  const harness = launch?.harness ?? name;
+  return HARNESS_BINARIES[/** @type {keyof typeof HARNESS_BINARIES} */ (harness)] ?? harness;
 }
 
 /**
@@ -190,10 +216,10 @@ function pickUsable(usable, preferred) {
 
 /**
  * The suggested stages: plan and implement from the launch table when it
- * maps `plan-feature` and `autorun-feature`, else the A3 defaults. `verify`
- * and `docs` follow `implement`, and `review` is the A3 default. An id that
- * is not usable gives way to the first usable id, and a machine with no
- * usable id suggests null.
+ * maps `plan-feature` and `autorun-feature`, else the A3 defaults.
+ * `implementAdvanced`, `verify`, and `docs` follow `implement`, and `review`
+ * is the A3 default. A name that is not usable gives way to the first usable
+ * name, and a machine with no usable name suggests null.
  *
  * @param {{ plan: string | null, implement: string | null }} table
  * @param {string[]} usable
@@ -204,6 +230,7 @@ export function suggestStages(table, usable) {
   const stages = {
     plan: pickUsable(usable, table.plan ?? A3_PLAN),
     implement,
+    implementAdvanced: implement,
     verify: implement,
     review: pickUsable(usable, A3_REVIEW),
     docs: implement,
@@ -462,7 +489,12 @@ export function detect(ctx) {
     const found = findOnPath(command, ctx.env, platform);
     return { id: harness.id, command, onPath: found !== null, path: found, usable: found !== null };
   });
-  const usable = harnesses.filter((harness) => harness.usable).map((harness) => harness.id);
+  const variants = variantFacts(config.agents, new Set(harnesses.map((harness) => harness.id)), ctx.env, platform);
+  // The built-in ids first, then each usable variant in the order of the file.
+  const usable = [
+    ...harnesses.filter((harness) => harness.usable).map((harness) => harness.id),
+    ...variants.filter((variant) => variant.usable).map((variant) => variant.name),
+  ];
 
   const suggested = suggestStages(config.launchTable, usable);
   const offer = orca.found && !(config.state === 'valid' && config.hasOrchestration) ? 'setup' : 'none';
@@ -470,6 +502,7 @@ export function detect(ctx) {
   return {
     orca,
     harnesses,
+    variants,
     usable,
     config,
     suggested,
@@ -478,6 +511,44 @@ export function detect(ctx) {
     editedAutoruns,
     offer,
   };
+}
+
+/**
+ * The agent variants of `agents` (every key that is no built-in id), for the
+ * questions of `/orca-setup`: the harness of each, its launch command, the
+ * binary of that command (`command`, the first word), whether Beast Mode is
+ * installed for its harness, whether the binary is on PATH, and whether the
+ * variant is usable (both). A variant entry that does not resolve stays out:
+ * the reader already refused that file.
+ *
+ * @param {Record<string, any>} agents The `agents` object of the file.
+ * @param {Set<string>} installed The installed harness ids.
+ * @param {Record<string, string | undefined>} env
+ * @param {string} platform
+ * @returns {{ name: string, harness: string, launch: string | null, command: string, installed: boolean, onPath: boolean, path: string | null, usable: boolean }[]}
+ */
+function variantFacts(agents, installed, env, platform) {
+  /** @type {ReturnType<typeof variantFacts>} */
+  const out = [];
+  for (const name of Object.keys(agents)) {
+    if (AGENT_IDS.includes(name)) continue;
+    const launch = agentLaunch({ agents }, name);
+    if (!launch) continue;
+    const command = agentCommand(agents, name);
+    const found = findOnPath(command, env, platform);
+    const isInstalled = installed.has(launch.harness);
+    out.push({
+      name,
+      harness: launch.harness,
+      launch: launch.command,
+      command,
+      installed: isInstalled,
+      onPath: found !== null,
+      path: found,
+      usable: isInstalled && found !== null,
+    });
+  }
+  return out;
 }
 
 /** The unit of each whole-number setting, for the questions of `/orca-setup`. */

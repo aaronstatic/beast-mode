@@ -15,7 +15,7 @@ import { adapters } from '../adapters/index.js';
 import { UsageError } from '../lib/errors.js';
 import { findPluginRoot } from '../lib/source.js';
 import { ORCA_JSON_MAX_BYTES, parseOrcaConfig } from '../lib/orca/read.js';
-import { detect, findOnPath, suggestStages, writeOrchestration } from '../lib/orca/setup.js';
+import { AGENT_BINARIES, agentCommand, detect, findOnPath, suggestStages, writeOrchestration } from '../lib/orca/setup.js';
 import { runOrca } from '../lib/orca/steps.js';
 import { createTempProjectRoot, removeFixture, snapshotTree } from './helpers.js';
 
@@ -188,7 +188,7 @@ test('detect: a project with no harness finds none, and suggests no agent', () =
     assert.deepEqual(facts.harnesses, []);
     assert.deepEqual(facts.usable, []);
     assert.deepEqual(facts.suggested, {
-      stages: { plan: null, implement: null, verify: null, review: null, docs: null },
+      stages: { plan: null, implement: null, implementAdvanced: null, verify: null, review: null, docs: null },
       source: 'defaults',
     });
   });
@@ -206,7 +206,7 @@ test('detect: one installed harness with its command on PATH is usable and takes
     );
     assert.equal(facts.harnesses[0].path, path.join(bin, 'claude'));
     assert.deepEqual(facts.usable, ['claude']);
-    assert.deepEqual(facts.suggested.stages, { plan: 'claude', implement: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
+    assert.deepEqual(facts.suggested.stages, { plan: 'claude', implement: 'claude', implementAdvanced: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
   });
 });
 
@@ -218,7 +218,7 @@ test('detect: two harnesses with both commands on PATH suggest the A3 defaults',
     assert.deepEqual(facts.harnesses.map((harness) => harness.id), ['claude', 'dsh']);
     assert.deepEqual(facts.usable, ['claude', 'dsh']);
     assert.deepEqual(facts.suggested, {
-      stages: { plan: 'claude', implement: 'dsh', verify: 'dsh', review: 'claude', docs: 'dsh' },
+      stages: { plan: 'claude', implement: 'dsh', implementAdvanced: 'dsh', verify: 'dsh', review: 'claude', docs: 'dsh' },
       source: 'defaults',
     });
   });
@@ -233,7 +233,7 @@ test('detect: an installed harness whose command is not on PATH is listed and no
     assert.deepEqual([dsh.onPath, dsh.path, dsh.usable], [false, null, false]);
     assert.deepEqual(facts.usable, ['claude']);
     // The A3 build agent dsh gives way to the one usable id.
-    assert.deepEqual(facts.suggested.stages, { plan: 'claude', implement: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
+    assert.deepEqual(facts.suggested.stages, { plan: 'claude', implement: 'claude', implementAdvanced: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
   });
 });
 
@@ -330,14 +330,14 @@ test('detect: the launch table maps plan-feature and autorun-feature, and usable
     let { facts } = detectIn(both, { bin });
     assert.deepEqual(facts.config.launchTable, { plan: 'dsh', implement: 'claude' });
     assert.deepEqual(facts.suggested, {
-      stages: { plan: 'dsh', implement: 'claude', verify: 'claude', review: 'claude', docs: 'claude' },
+      stages: { plan: 'dsh', implement: 'claude', implementAdvanced: 'claude', verify: 'claude', review: 'claude', docs: 'claude' },
       source: 'launch-table',
     });
 
     // dsh is installed in none of the two roles that the table names, so claude takes both.
     ({ facts } = detectIn(one, { bin }));
     assert.deepEqual(facts.config.launchTable, { plan: 'dsh', implement: 'dsh' });
-    assert.deepEqual(facts.suggested.stages, { plan: 'claude', implement: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
+    assert.deepEqual(facts.suggested.stages, { plan: 'claude', implement: 'claude', implementAdvanced: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
 
     // A value that names no known agent is ignored.
     ({ facts } = detectIn(bad, { bin }));
@@ -346,10 +346,11 @@ test('detect: the launch table maps plan-feature and autorun-feature, and usable
   });
 });
 
-test('suggestStages: verify and docs follow the build agent, review stays on claude', () => {
+test('suggestStages: implementAdvanced, verify, and docs follow the build agent, review stays on claude', () => {
   assert.deepEqual(suggestStages({ plan: null, implement: 'claude' }, ['claude', 'dsh']).stages, {
     plan: 'claude',
     implement: 'claude',
+    implementAdvanced: 'claude',
     verify: 'claude',
     review: 'claude',
     docs: 'claude',
@@ -357,6 +358,7 @@ test('suggestStages: verify and docs follow the build agent, review stays on cla
   assert.deepEqual(suggestStages({ plan: null, implement: null }, ['dsh']).stages, {
     plan: 'dsh',
     implement: 'dsh',
+    implementAdvanced: 'dsh',
     verify: 'dsh',
     review: 'dsh',
     docs: 'dsh',
@@ -401,7 +403,7 @@ test('detect: an invalid file lists its problems, and a valid object shows the r
     ({ facts } = detectIn(valid, { bin }));
     assert.equal(facts.config.hasOrchestration, true);
     assert.deepEqual(facts.config.orchestration, { stages: { implement: 'claude' } });
-    assert.deepEqual(facts.config.resolved.stages, { plan: 'claude', implement: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
+    assert.deepEqual(facts.config.resolved.stages, { plan: 'claude', implement: 'claude', implementAdvanced: 'claude', verify: 'claude', review: 'claude', docs: 'claude' });
     assert.deepEqual([facts.config.resolved.backstopSeconds, facts.config.resolved.statusEveryMinutes], [600, 30]);
   });
 });
@@ -431,7 +433,8 @@ test('step detect: one JSON object, one Orca call, no git call, and no file writ
     const { code, json } = step(root, ['detect'], { runner: fake.runner, env: testEnv(bin) });
     assert.equal(code, 0);
     assert.deepEqual([json.step, json.ok, json.offer], ['detect', true, 'setup']);
-    assert.deepEqual(Object.keys(json).sort(), ['config', 'editedAutoruns', 'harnesses', 'numberSettings', 'offer', 'ok', 'orca', 'projectSkills', 'say', 'schema', 'step', 'suggested', 'usable']);
+    assert.deepEqual(Object.keys(json).sort(), ['config', 'editedAutoruns', 'harnesses', 'numberSettings', 'offer', 'ok', 'orca', 'projectSkills', 'say', 'schema', 'step', 'suggested', 'usable', 'variants']);
+    assert.deepEqual(json.variants, [], 'a file with no agents defines no variant');
     // Fix 7: the backstop timer and the status cadence, with their defaults and bounds.
     assert.deepEqual(json.numberSettings, {
       backstopSeconds: { default: 600, min: 60, max: 86400, unit: 'seconds' },
@@ -732,5 +735,41 @@ test('writer: no temporary file stays after a write, a refusal, or a write fault
       assert.deepEqual(beastModeEntries(fault), ['orca.json']);
       assert.equal(fs.readFileSync(orcaJson(fault), 'utf8'), before);
     }
+  });
+});
+
+
+test('agentCommand: antigravity runs as agy, every other id as itself, and a project command wins', () => {
+  assert.deepEqual({ ...AGENT_BINARIES }, { antigravity: 'agy' });
+  assert.equal(agentCommand({}, 'antigravity'), 'agy');
+  assert.equal(agentCommand({}, 'claude'), 'claude');
+  assert.equal(agentCommand({}, 'dsh'), 'dsh');
+  assert.equal(agentCommand({ antigravity: { command: 'agy-work --flag' } }, 'antigravity'), 'agy-work');
+  assert.equal(agentCommand({ antigravity: { command: '   ' } }, 'antigravity'), 'agy');
+});
+
+test('detect: an installed antigravity harness is usable when agy is on PATH, and can take a stage from the launch table', () => {
+  const root = makeProject({
+    harnesses: ['claude', 'antigravity'],
+    config: { version: 1, commands: { 'plan-feature': 'claude', 'autorun-feature': 'antigravity' } },
+  });
+  const missing = makeProject({ harnesses: ['claude', 'antigravity'] });
+  const bin = makeBin(['claude', 'agy']);
+  const noAgy = makeBin(['claude', 'antigravity']);
+  withCleanup([root, missing, bin, noAgy], () => {
+    let { facts } = detectIn(root, { bin });
+    const agy = facts.harnesses.find((harness) => harness.id === 'antigravity');
+    assert.deepEqual(
+      { command: agy.command, onPath: agy.onPath, usable: agy.usable, path: agy.path },
+      { command: 'agy', onPath: true, usable: true, path: path.join(bin, 'agy') }
+    );
+    assert.deepEqual(facts.usable.slice().sort(), ['antigravity', 'claude']);
+    assert.deepEqual(facts.config.launchTable, { plan: 'claude', implement: 'antigravity' });
+    assert.deepEqual(facts.suggested.stages, { plan: 'claude', implement: 'antigravity', implementAdvanced: 'antigravity', verify: 'antigravity', review: 'claude', docs: 'antigravity' });
+
+    // A binary named "antigravity" is not the Antigravity CLI: with no agy on PATH, the harness is not usable.
+    ({ facts } = detectIn(missing, { bin: noAgy }));
+    assert.equal(facts.harnesses.find((harness) => harness.id === 'antigravity').usable, false);
+    assert.deepEqual(facts.usable, ['claude']);
   });
 });

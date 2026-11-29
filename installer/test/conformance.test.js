@@ -92,18 +92,26 @@ function renderedSkillNames(id) {
 }
 
 /**
- * The rendered agent name set of one harness. The Claude adapter renders an
- * agent to "<harnessRoot>/agents/<name>.md". The dsh adapter renders it as
- * a flat file next to the skill folders, at "<harnessRoot>/skills/<name>.md".
+ * The folder that holds the rendered agents of one harness. The Claude
+ * adapter renders an agent to "<harnessRoot>/agents/<name>.md". Every other
+ * adapter (dsh, antigravity) renders it as a flat file next to the skill
+ * folders, at "<harnessRoot>/skills/<name>.md".
+ *
+ * @param {string} id
+ * @returns {'agents' | 'skills'}
+ */
+function agentDir(id) {
+  return id === 'claude' ? 'agents' : 'skills';
+}
+
+/**
+ * The rendered agent name set of one harness.
  *
  * @param {string} id
  * @returns {string[]} Sorted.
  */
 function renderedAgentNames(id) {
-  const dir =
-    id === 'dsh'
-      ? path.join(renders[id], ...adapters[id].harnessRoot.split('/'), 'skills')
-      : path.join(renders[id], ...adapters[id].harnessRoot.split('/'), 'agents');
+  const dir = path.join(renders[id], ...adapters[id].harnessRoot.split('/'), agentDir(id));
 
   return fs
     .readdirSync(dir, { withFileTypes: true })
@@ -116,7 +124,7 @@ function renderedAgentNames(id) {
 // 1. The skill name set
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test('the skill name set of both renders equals the FOOTPRINT.skills folders under templates/skills/', () => {
+test('the skill name set of every render equals the FOOTPRINT.skills folders under templates/skills/', () => {
   const templateNames = fs
     .readdirSync(path.join(PLUGIN_ROOT, 'templates', 'skills'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -133,7 +141,7 @@ test('the skill name set of both renders equals the FOOTPRINT.skills folders und
 // 2. The agent name set
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test('the agent name set of both renders equals the 2 files under templates/agents/', () => {
+test('the agent name set of every render equals the 2 files under templates/agents/', () => {
   const templateNames = fs
     .readdirSync(path.join(PLUGIN_ROOT, 'templates', 'agents'), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
@@ -146,10 +154,9 @@ test('the agent name set of both renders equals the 2 files under templates/agen
   }
 });
 
-test('both renders keep feature-orchestrator fixed at model opus and effort xhigh', () => {
+test('every render keeps feature-orchestrator fixed at model opus and effort xhigh', () => {
   for (const id of HARNESS_IDS) {
-    const dir = id === 'dsh' ? 'skills' : 'agents';
-    const file = path.join(renders[id], ...adapters[id].harnessRoot.split('/'), dir, 'feature-orchestrator.md');
+    const file = path.join(renders[id], ...adapters[id].harnessRoot.split('/'), agentDir(id), 'feature-orchestrator.md');
     const parsed = split(fs.readFileSync(file, 'utf8'));
     assert.ok(parsed, `the ${id} render of feature-orchestrator must carry frontmatter`);
     assert.equal(parsed.data.model, 'opus', `the ${id} render must keep model opus`);
@@ -161,7 +168,7 @@ test('both renders keep feature-orchestrator fixed at model opus and effort xhig
 // 3. Byte identity of the shared root, apart from harness.md
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test('every file under .beast-mode/ is byte-identical between the two renders, apart from harness.md', () => {
+test('every file under .beast-mode/ is byte-identical between every render, apart from harness.md', () => {
   const snapshots = HARNESS_IDS.map((id) => snapshotTree(path.join(renders[id], '.beast-mode')));
 
   for (const snapshot of snapshots) delete snapshot['harness.md'];
@@ -196,7 +203,7 @@ test('each rendered harness.md equals its templates/harness/<id>.md source, and 
 // 5. The composed round trip
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test('parse(compose([claude, dsh])) returns the two source glossaries, each still valid', () => {
+test('parse(compose(every harness)) returns every source glossary, each still valid', () => {
   const sections = HARNESS_IDS.map((id) => ({
     id,
     harnessRoot: adapters[id].harnessRoot,
@@ -219,8 +226,8 @@ test('parse(compose([claude, dsh])) returns the two source glossaries, each stil
 // 6. No shared file names a harness path
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test('no file under .beast-mode/ in either render names a harness path, apart from harness.md', () => {
-  const HARNESS_PATH_RE = /\.claude\/|\.agents\/|\.dsh\//;
+test('no file under .beast-mode/ in any render names a harness path, apart from harness.md', () => {
+  const HARNESS_PATH_RE = /\.claude\/|\.agents?\/|\.dsh\//;
 
   for (const id of HARNESS_IDS) {
     const dir = path.join(renders[id], '.beast-mode');

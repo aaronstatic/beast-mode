@@ -25,8 +25,26 @@ export const ORCA_JSON_MAX_BYTES = 65536;
 /** The reader stops at 20 problems. */
 export const MAX_PROBLEMS = 20;
 
-/** The agent ids that a stage takes. */
-export const AGENT_IDS = ['claude', 'dsh'];
+/**
+ * The built-in agent ids. Each one is also an Orca `--agent` id and a Beast Mode harness id. A stage takes one
+ * of them, or the name of an agent variant of `agents` (see agentLaunch()).
+ */
+export const AGENT_IDS = ['claude', 'dsh', 'antigravity'];
+
+/**
+ * The binary of each harness: the first word of the launch of an agent that names no `command`. Orca
+ * launches the Antigravity CLI as `agy`.
+ */
+export const HARNESS_BINARIES = Object.freeze({ claude: 'claude', dsh: 'dsh', antigravity: 'agy' });
+
+/** The name of an agent of `agents`: a built-in id, or the name of a variant. */
+export const AGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The most entries that `agents` holds. */
+export const MAX_AGENTS = 32;
+
+/** The most words that the `args` of one agent holds. */
+export const MAX_AGENT_ARGS = 32;
 
 /** The schema of the run record. */
 export const RECORD_SCHEMA = 1;
@@ -48,7 +66,8 @@ const MAX_FEATURE_PATH = 200;
 
 /**
  * @typedef {Object} Orchestration The resolved `orchestration` object. Every key holds a value.
- * @property {{ plan: string, implement: string, verify: string, review: string | false, docs: string }} stages
+ * @property {{ plan: string, implement: string, implementAdvanced: string, verify: string, review: string | false, docs: string }} stages
+ *   Each value is an agent name: a built-in id, or a variant of `agents`.
  * @property {'phase' | 'feature'} commit
  * @property {boolean} concurrent
  * @property {unknown[]} steps
@@ -100,8 +119,11 @@ function invalid(code, at) {
   return { state: 'invalid', problems: [{ code, at }] };
 }
 
-/** The keys of `orchestration.stages`. */
-export const STAGE_KEYS = ['plan', 'implement', 'verify', 'review', 'docs'];
+/**
+ * The keys of `orchestration.stages`. `implementAdvanced` builds a phase that the plan flags for an advanced
+ * dev agent, and the fix tabs of that phase.
+ */
+export const STAGE_KEYS = ['plan', 'implement', 'implementAdvanced', 'verify', 'review', 'docs'];
 
 /** The keys of the `orchestration` object that this version takes. */
 export const ORCHESTRATION_KEYS = ['stages', 'commit', 'concurrent', 'steps', 'backstopSeconds', 'statusEveryMinutes', 'stepRoundCap'];
@@ -148,7 +170,16 @@ export const VERDICT_WORDS = ['PASS', 'FAIL', 'BLOCKED'];
 export const COMMIT_VALUES = ['phase', 'feature'];
 
 /** One word of a custom agent command: the safe set of launch-config (`rules.ts`, COMMAND_WORD_PATTERN). */
-const COMMAND_WORD = /^[A-Za-z0-9._/~:@+-]+$/;
+const COMMAND_WORD = /^[A-Za-z0-9._/~:@+,-]+$/;
+
+/**
+ * A flag word may also hold `=`, so `--model=opus` is one word (`rules.ts`, FLAG_WORD_PATTERN). A word that
+ * does not start with `-` never holds `=`, so no `KEY=value` prefix can set an environment variable.
+ */
+const FLAG_WORD = /^-[A-Za-z0-9._/~:@+,=-]+$/;
+
+/** The longest custom command, and the longest launch command of an agent after its `args` join it. */
+const MAX_COMMAND = 200;
 
 /** A key that a JSON path names after a dot. Any other key takes the bracket form. */
 const PATH_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/;
@@ -157,16 +188,96 @@ const PATH_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const MAX_PATH_KEY = 64;
 
 /**
+ * One word of the command rule of launch-config (`isCommandWord` of
+ * `orca/src/launch/rules.ts`): a word of the safe set, or a flag word that
+ * starts with `-` and may hold `=`. Each word of `agents.<name>.args` passes
+ * this rule.
+ *
+ * @param {unknown} word
+ * @returns {boolean}
+ */
+export function isCommandWord(word) {
+  return typeof word === 'string' && (COMMAND_WORD.test(word) || FLAG_WORD.test(word));
+}
+
+/**
  * The custom command rule of launch-config (`isCustomCommand` of
  * `orca/src/launch/rules.ts`): 1 to 200 characters, words split by one
- * space, and each word from the safe set.
+ * space, and each word passes isCommandWord().
  *
- * @param {string} text
+ * @param {unknown} text
  * @returns {boolean}
  */
 export function isCustomCommand(text) {
-  if (text.length < 1 || text.length > 200) return false;
-  return text.split(' ').every((word) => COMMAND_WORD.test(word));
+  if (typeof text !== 'string' || text.length < 1 || text.length > MAX_COMMAND) return false;
+  return text.split(' ').every(isCommandWord);
+}
+
+/**
+ * The launch command of one agent entry, before the length check: the
+ * `command` of the entry, else the binary of its harness, then the words of
+ * `args`, joined by one space. Null for an entry with no `command` and no
+ * word in `args`: that agent starts on the agent path.
+ *
+ * @param {Record<string, unknown>} entry
+ * @param {string} harness A built-in id.
+ * @returns {string | null}
+ */
+function joinedLaunch(entry, harness) {
+  const words = Array.isArray(entry.args) ? entry.args : [];
+  const head = hasKey(entry, 'command') ? entry.command : HARNESS_BINARIES[/** @type {keyof typeof HARNESS_BINARIES} */ (harness)];
+  if (!hasKey(entry, 'command') && words.length === 0) return null;
+  return [head, ...words].join(' ');
+}
+
+/**
+ * The launch of one agent of a config (the launch-config rule, `agentLaunch`
+ * of `orca/src/launch/rules.ts`). `harness` is the built-in id that Orca
+ * starts (`worker-start --agent <harness>`) and whose Beast Mode files the
+ * tab reads. `command` is the launch command of the command path: the
+ * `command` of the entry, else the binary of the harness (`claude`, `dsh`,
+ * `agy`), then the words of `args`. It is null for an agent with no
+ * `command` and no `args` word, which starts on the agent path.
+ *
+ * A built-in id always answers, with or without an entry. A variant answers
+ * only when `agents` holds it with a valid `harness`. An entry that breaks
+ * the command rule answers no command, so no caller can run a value that the
+ * schema refuses. Any other name answers null. Pure.
+ *
+ * @param {Record<string, unknown> | null | undefined} config The parsed root object of orca.json, or null.
+ * @param {unknown} name An agent name.
+ * @returns {{ name: string, harness: string, command: string | null } | null}
+ */
+export function agentLaunch(config, name) {
+  if (typeof name !== 'string') return null;
+  const agents = isPlainObject(config) && isPlainObject(config.agents) ? config.agents : null;
+  const entry = agents !== null && hasKey(agents, name) ? agents[name] : undefined;
+  const builtIn = AGENT_IDS.includes(name);
+  if (!builtIn && (!AGENT_NAME.test(name) || !isPlainObject(entry) || !AGENT_IDS.includes(/** @type {string} */ (entry.harness)))) {
+    return null;
+  }
+  const harness = builtIn ? name : /** @type {string} */ (/** @type {Record<string, unknown>} */ (entry).harness);
+  if (!isPlainObject(entry)) return { name, harness, command: null };
+  const words = Array.isArray(entry.args) ? entry.args : [];
+  const commandOk = !hasKey(entry, 'command') || isCustomCommand(entry.command);
+  const text = commandOk && words.every(isCommandWord) ? joinedLaunch(entry, harness) : null;
+  return { name, harness, command: text !== null && isCustomCommand(text) ? text : null };
+}
+
+/**
+ * Is the value a valid agent reference for a stage or a step: a built-in
+ * id, or a variant name that `agents` defines? The entry of a variant is
+ * checked on its own (checkAgents), so a defined name never adds a second
+ * problem for a broken entry.
+ *
+ * @param {Record<string, unknown>} config The parsed root object.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isAgentRef(config, value) {
+  if (typeof value !== 'string') return false;
+  if (AGENT_IDS.includes(value)) return true;
+  return AGENT_NAME.test(value) && isPlainObject(config.agents) && hasKey(config.agents, value);
 }
 
 /**
@@ -184,9 +295,16 @@ function keyPath(base, key) {
 }
 
 /**
- * The agent rules shared with launch-config (`rules.ts:321-347`), in its
- * order: `agents-not-object`, then for `claude` and for `dsh` in turn
- * `agent-not-object`, `agent-env`, `agent-args`, and `agent-command`.
+ * The agent rules shared with launch-config (`parseOrcaConfig` of
+ * `orca/src/launch/rules.ts`), in its order: `agents-not-object`, then
+ * `agents-too-many` (over 32 entries; the first 32 are still checked), then
+ * for each entry in the order of the file: `agent-name` (the key is no agent
+ * name, and the entry gets no other check), `agent-not-object`,
+ * `agent-harness` (a built-in key with another `harness`, or a variant with
+ * no built-in `harness`), `agent-env`, `agent-args` (not an array of at most
+ * 32 command words), `agent-command` at `.command` (the command rule), and
+ * `agent-command` at the entry when the launch command, with its `args`
+ * joined, is longer than 200 characters.
  *
  * @param {Record<string, unknown>} config
  * @param {(code: string, at: string) => void} problem
@@ -198,29 +316,49 @@ function checkAgents(config, problem) {
     problem('agents-not-object', '$.agents');
     return;
   }
-  for (const agent of AGENT_IDS) {
-    const entry = config.agents[agent];
-    if (entry === undefined) continue;
-    if (!isPlainObject(entry)) {
-      problem('agent-not-object', `$.agents.${agent}`);
+  const names = Object.keys(config.agents);
+  if (names.length > MAX_AGENTS) problem('agents-too-many', '$.agents');
+  for (const name of names.slice(0, MAX_AGENTS)) {
+    const at = keyPath('$.agents', name);
+    if (!AGENT_NAME.test(name)) {
+      problem('agent-name', at);
       continue;
     }
-    if (hasKey(entry, 'env')) problem('agent-env', `$.agents.${agent}.env`);
-    if (hasKey(entry, 'args')) problem('agent-args', `$.agents.${agent}.args`);
-    if (hasKey(entry, 'command') && !(typeof entry.command === 'string' && isCustomCommand(entry.command))) {
-      problem('agent-command', `$.agents.${agent}.command`);
+    const entry = config.agents[name];
+    if (!isPlainObject(entry)) {
+      problem('agent-not-object', at);
+      continue;
+    }
+    const builtIn = AGENT_IDS.includes(name);
+    const harnessOk = builtIn
+      ? !hasKey(entry, 'harness') || entry.harness === name
+      : AGENT_IDS.includes(/** @type {string} */ (entry.harness));
+    if (!harnessOk) problem('agent-harness', `${at}.harness`);
+    if (hasKey(entry, 'env')) problem('agent-env', `${at}.env`);
+    const argsOk =
+      !hasKey(entry, 'args') ||
+      (Array.isArray(entry.args) && entry.args.length <= MAX_AGENT_ARGS && entry.args.every(isCommandWord));
+    if (!argsOk) problem('agent-args', `${at}.args`);
+    const commandOk = !hasKey(entry, 'command') || isCustomCommand(entry.command);
+    if (!commandOk) problem('agent-command', `${at}.command`);
+    if (harnessOk && argsOk && commandOk) {
+      const launch = joinedLaunch(entry, builtIn ? name : /** @type {string} */ (entry.harness));
+      if (launch !== null && launch.length > MAX_COMMAND) problem('agent-command', at);
     }
   }
 }
 
 /**
  * The rules of `orchestration.stages`, key by key in the order of the file.
+ * A value is a built-in id or a variant that `agents` defines (`review` also
+ * takes `false`).
  *
  * @param {unknown} stages
  * @param {(code: string, at: string) => void} problem
+ * @param {(value: unknown) => boolean} isRef
  * @returns {void}
  */
-function checkStages(stages, problem) {
+function checkStages(stages, problem, isRef) {
   if (!isPlainObject(stages)) {
     problem('stages-not-object', '$.orchestration.stages');
     return;
@@ -232,7 +370,7 @@ function checkStages(stages, problem) {
       continue;
     }
     const value = stages[key];
-    if (!AGENT_IDS.includes(/** @type {string} */ (value)) && !(key === 'review' && value === false)) {
+    if (!isRef(value) && !(key === 'review' && value === false)) {
       problem('stage-agent', at);
     }
   }
@@ -284,14 +422,16 @@ export function fillStepTokens(command, values) {
 
 /**
  * The rules of one step line: an object with `after`, `command`, and
- * `agent` only. A command that fails its own rule gets no token check.
+ * `agent` only. A command that fails its own rule gets no token check. The
+ * agent is a built-in id or a variant that `agents` defines.
  *
  * @param {unknown} item
  * @param {string} at
  * @param {(code: string, at: string) => void} problem
+ * @param {(value: unknown) => boolean} isRef
  * @returns {void}
  */
-function checkStep(item, at, problem) {
+function checkStep(item, at, problem, isRef) {
   if (!isPlainObject(item)) {
     problem('step-not-object', at);
     return;
@@ -306,7 +446,7 @@ function checkStep(item, at, problem) {
   } else if (afterOk && hasStepTokenProblem(/** @type {string} */ (item.command), /** @type {string} */ (item.after))) {
     problem('step-token', `${at}.command`);
   }
-  if (!AGENT_IDS.includes(/** @type {string} */ (item.agent))) problem('step-agent', `${at}.agent`);
+  if (!isRef(item.agent)) problem('step-agent', `${at}.agent`);
 }
 
 /**
@@ -315,16 +455,17 @@ function checkStep(item, at, problem) {
  *
  * @param {unknown} steps
  * @param {(code: string, at: string) => void} problem
+ * @param {(value: unknown) => boolean} isRef
  * @returns {void}
  */
-function checkSteps(steps, problem) {
+function checkSteps(steps, problem, isRef) {
   const base = '$.orchestration.steps';
   if (!Array.isArray(steps)) {
     problem('steps-not-array', base);
     return;
   }
   if (steps.length > MAX_STEPS) problem('steps-too-many', base);
-  steps.slice(0, MAX_STEPS).forEach((item, index) => checkStep(item, `${base}[${index}]`, problem));
+  steps.slice(0, MAX_STEPS).forEach((item, index) => checkStep(item, `${base}[${index}]`, problem, isRef));
 }
 
 /**
@@ -335,9 +476,10 @@ function checkSteps(steps, problem) {
  *
  * @param {unknown} raw
  * @param {(code: string, at: string) => void} problem
+ * @param {(value: unknown) => boolean} isRef Is a value a valid agent reference of this file?
  * @returns {void}
  */
-function checkOrchestration(raw, problem) {
+function checkOrchestration(raw, problem, isRef) {
   if (!isPlainObject(raw)) {
     problem('orchestration-not-object', '$.orchestration');
     return;
@@ -348,11 +490,11 @@ function checkOrchestration(raw, problem) {
     if (!ORCHESTRATION_KEYS.includes(key)) {
       problem('orchestration-unknown-key', at);
     } else if (key === 'stages') {
-      checkStages(value, problem);
+      checkStages(value, problem, isRef);
     } else if (key === 'commit') {
       if (!COMMIT_VALUES.includes(/** @type {string} */ (value))) problem('commit-value', at);
     } else if (key === 'steps') {
-      checkSteps(value, problem);
+      checkSteps(value, problem, isRef);
     } else if (hasKey(NUMBER_SETTINGS, key)) {
       const bounds = NUMBER_SETTINGS[/** @type {keyof typeof NUMBER_SETTINGS} */ (key)];
       if (!inBounds(value, bounds)) problem(bounds.code, at);
@@ -367,7 +509,9 @@ function checkOrchestration(raw, problem) {
  *
  * The 64 KiB cap comes first (a character gate, then a byte gate, as
  * `orca/src/launch/rules.ts` does), then `not-json`, `not-object`, and
- * `version`. Then the agent rules shared with launch-config, and the rules
+ * `version`. Then the agent rules shared with launch-config
+ * (`agents-not-object`, `agents-too-many`, `agent-name`, `agent-not-object`,
+ * `agent-harness`, `agent-env`, `agent-args`, `agent-command`), and the rules
  * of the orchestration object table: `orchestration-not-object`,
  * `stages-not-object`, `stage-unknown`, `stage-agent`, `commit-value`,
  * `concurrent-value`, the step codes (`steps-not-array`, `steps-too-many`,
@@ -410,35 +554,40 @@ export function parseOrcaConfig(text) {
   if (value.version !== 1) problem('version', '$.version');
   checkAgents(value, problem);
   const present = hasKey(value, 'orchestration');
-  if (present) checkOrchestration(value.orchestration, problem);
+  if (present) checkOrchestration(value.orchestration, problem, (ref) => isAgentRef(value, ref));
 
   if (problems.length > 0) return { state: 'invalid', problems };
   return {
     state: 'valid',
     config: value,
-    orchestration: present ? resolveOrchestration(value.orchestration) : null,
+    orchestration: present ? resolveOrchestration(value.orchestration, value) : null,
   };
 }
 
 /**
  * Fill every default of the orchestration object table. `verify` and
  * `docs` follow `implement`, so a changed build agent opens no surprise
- * verify tab (Decision 7). A value that the table refuses takes its
- * default, so the function also serves a raw object that skipped the
- * checks.
+ * verify tab (Decision 7). `implementAdvanced` follows `implement` too, so a
+ * file that names no advanced agent builds every phase on `implement`. A
+ * value that the table refuses, or a name that `agents` of `config` does not
+ * resolve, takes its default, so the function also serves a raw object that
+ * skipped the checks.
  *
  * @param {unknown} raw The `orchestration` value of the file.
+ * @param {Record<string, unknown> | null} [config] The parsed root object, for the variants of `agents`. With
+ *   none, a stage takes a built-in id only.
  * @returns {Orchestration}
  */
-export function resolveOrchestration(raw) {
+export function resolveOrchestration(raw, config = null) {
   const source = isPlainObject(raw) ? raw : {};
   const stages = isPlainObject(source.stages) ? source.stages : {};
-  const agentOr = (value, fallback) => (AGENT_IDS.includes(/** @type {string} */ (value)) ? value : fallback);
+  const agentOr = (value, fallback) => (agentLaunch(config, value) !== null ? value : fallback);
   const implement = agentOr(stages.implement, 'dsh');
   return {
     stages: {
       plan: agentOr(stages.plan, 'claude'),
       implement,
+      implementAdvanced: agentOr(stages.implementAdvanced, implement),
       verify: agentOr(stages.verify, implement),
       review: stages.review === false ? false : agentOr(stages.review, 'claude'),
       docs: agentOr(stages.docs, implement),
@@ -564,7 +713,7 @@ const PHASE_LEAD = /^phase\s+[^\s:]+\s*(?:[:.–—-]\s*)?/i;
 const TASK_LINE = /^[-*]\s+\\?\[([ xX])\\?\]\s*(.*)$/;
 const COUNT_GROUP = /\(\d+\/\d+/;
 const DEMO_LABEL = '**Demo:**';
-/** A heading that marks its phase out of this run: DEFERRED, SKIPPED, or (NOT|OUT OF) SCOPE. */
+/** A heading title (the text before its `(n/m` count group) that marks its phase out of this run: DEFERRED, SKIPPED, or (NOT|OUT OF) SCOPE. */
 const DEFERRED_HEADING = /\b(?:deferred|skipped|not in scope|out of scope)\b/i;
 
 /**
@@ -591,11 +740,14 @@ export function parseTasks(text) {
       open = null;
       if (PHASE_HEADING.test(line)) {
         const heading = line.replace(/^##\s+/, '');
-        // A deferred phase is no phase of this run: it opens no tab and its
-        // lines count nowhere, as a bug or debt section counts nowhere.
-        if (DEFERRED_HEADING.test(heading)) continue;
         const cut = COUNT_GROUP.exec(heading);
         const title = (cut === null ? heading : heading.slice(0, cut.index)).trim();
+        // A deferred phase is no phase of this run: it opens no tab and its
+        // lines count nowhere, as a bug or debt section counts nowhere. Only
+        // the title is read for the marker, never the count group and the
+        // status prose after it: a closed phase whose heading records
+        // "6962 passed / 3 skipped" is still a phase of the run.
+        if (DEFERRED_HEADING.test(title)) continue;
         const number = PHASE_NUMBER.exec(line);
         open = {
           number: number ? Number(number[1]) : phases.length + 1,
@@ -650,6 +802,99 @@ export function isPhaseComplete(phase) {
  */
 export function isPhaseNumber(value) {
   return Number.isInteger(value) && /** @type {number} */ (value) >= 0;
+}
+
+/** A phase heading of implementation.md: `## Phase <n>` or `### Phase <n>` (the template writes `###`). */
+const PLAN_PHASE_HEADING = /^(#{2,3})\s+phase\s+(\d+)(?!\w)/i;
+
+/** Any heading line, with its level. */
+const ANY_HEADING = /^(#{1,6})\s/;
+
+/**
+ * The line that flags a phase for an advanced dev agent. The solution
+ * architect writes `**Agent tier: ADVANCED**`, and older plans write
+ * `**Agent tier: ADVANCED (\`tooling-dev-advanced\`).**` or
+ * `**Agent tier:** ADVANCED (opus)`. A STANDARD tier never matches.
+ */
+export const ADVANCED_TIER = /agent tier\**\s*:?\s*\**\s*advanced/i;
+
+/**
+ * The phases of an implementation.md text that the plan flags for an
+ * advanced dev agent. A phase section runs from its `## Phase <n>` or
+ * `### Phase <n>` heading to the next heading of the same level or a higher
+ * one, so the next phase heading closes it, and the last phase never takes
+ * the sections after it (`## Key Technical Decisions`). A deeper heading
+ * stays inside the phase. A section that holds a line matching
+ * ADVANCED_TIER flags its phase. A line inside a code fence never counts.
+ * Never throws.
+ *
+ * @param {unknown} text
+ * @returns {number[]} The flagged phase numbers, sorted, each once.
+ */
+export function parseAdvancedPhases(text) {
+  if (typeof text !== 'string') return [];
+  /** @type {Set<number>} */
+  const found = new Set();
+  /** @type {{ number: number, level: number } | null} */
+  let open = null;
+  for (const line of docLines(text)) {
+    const heading = ANY_HEADING.exec(line);
+    if (heading) {
+      const phase = PLAN_PHASE_HEADING.exec(line);
+      if (phase) {
+        open = { number: Number(phase[2]), level: phase[1].length };
+        continue;
+      }
+      if (open !== null && heading[1].length <= open.level) {
+        open = null;
+        continue;
+      }
+    }
+    if (open !== null && ADVANCED_TIER.test(line)) found.add(open.number);
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+/**
+ * @param {{ advancedPhases?: unknown } | null | undefined} docs The docs of a feature.
+ * @param {unknown} phase A phase number.
+ * @returns {boolean} The plan flags the phase for an advanced dev agent.
+ */
+export function isAdvancedPhase(docs, phase) {
+  return Array.isArray(docs?.advancedPhases) && docs.advancedPhases.includes(phase);
+}
+
+/**
+ * The agent of one phase tab and of its fix tabs: `implementAdvanced` for a
+ * phase that the plan flags advanced, else `implement`. A stages object of
+ * an earlier shape, with no `implementAdvanced`, builds every phase on
+ * `implement`. Pure.
+ *
+ * @param {{ implement: string, implementAdvanced?: string }} stages The resolved stages.
+ * @param {{ advancedPhases?: unknown } | null | undefined} docs
+ * @param {unknown} phase
+ * @returns {string}
+ */
+export function phaseAgentOf(stages, docs, phase) {
+  return isAdvancedPhase(docs, phase) && typeof stages.implementAdvanced === 'string' ? stages.implementAdvanced : stages.implement;
+}
+
+/**
+ * The harness of a tab of a run record: the harness that its start
+ * recorded, else the harness of its agent name by the settings, else (a
+ * record of an earlier version) the name when it is a built-in id. Null for
+ * a variant that the settings no longer define and that the record holds no
+ * harness for. Pure.
+ *
+ * @param {Record<string, any> | null | undefined} active An active entry or a failed start.
+ * @param {OrcaConfigRead | null | undefined} config
+ * @returns {string | null}
+ */
+export function harnessOfTab(active, config) {
+  if (!active) return null;
+  if (AGENT_IDS.includes(active.harness)) return active.harness;
+  const launch = agentLaunch(config && config.state === 'valid' ? config.config : null, active.agent);
+  return launch ? launch.harness : null;
 }
 
 /**
@@ -923,6 +1168,8 @@ export function inboxFromTemplate(template, feature) {
  *   The docs that exist in the folder.
  * @property {{ phases: TasksPhase[] } | null} tasks Null with no readable tasks.md.
  * @property {string | null} tasksError The read error of a tasks.md that exists.
+ * @property {number[]} advancedPhases The phases that implementation.md flags for an advanced dev agent
+ *   (parseAdvancedPhases). Empty with no readable implementation.md.
  * @property {ReviewRead | null} review Null with no readable code-review.md.
  * @property {string | null} reviewError The read error of a code-review.md that exists.
  * @property {string[]} humanTests The open lines of `## Needs Human Verification` in context.md.
@@ -1185,6 +1432,7 @@ export function readFeatureDocs(projectRoot, checked) {
     has: { requirements: false, implementation: false, tasks: false, context: false, inbox: false, codeReview: false },
     tasks: null,
     tasksError: null,
+    advancedPhases: [],
     review: null,
     reviewError: null,
     humanTests: [],
@@ -1208,6 +1456,8 @@ export function readFeatureDocs(projectRoot, checked) {
   docs.isEpic = fs.existsSync(path.join(dir, 'epic-overview.md'));
   docs.has.requirements = isFile(path.join(dir, 'requirements.md'));
   docs.has.implementation = isFile(path.join(dir, 'implementation.md'));
+  // The agent tier of each phase. A plan that cannot be read flags no phase, so every phase builds on `implement`.
+  docs.advancedPhases = docs.has.implementation ? parseAdvancedPhases(readDoc(path.join(dir, 'implementation.md')).text) : [];
 
   const tasks = readDoc(path.join(dir, 'tasks.md'));
   docs.has.tasks = tasks.exists;

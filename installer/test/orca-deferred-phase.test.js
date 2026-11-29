@@ -29,3 +29,22 @@ test('a phase that only mentions the word in a task line still counts', () => {
   assert.equal(phases.length, 1);
   assert.equal(phases[0].open.length, 1);
 });
+
+test('a marker word in the status prose after the count group does not hide the phase', () => {
+  const text = [
+    '## Phase 1: Parts and a rig (13/13 complete)',
+    '- [x] **1.1** done',
+    '## Phase 2: Segment runs in its own container (11/11 complete ✅ — verified PASS, `6962 passed / 3 skipped`, nothing deferred)',
+    '- [x] **2.1** host',
+    '- [x] **2.2** client',
+    '## Phase 3: Review the parts manifest (0/1 complete)',
+    '- [ ] **3.1** review',
+    '## Phase 7 (optional, gated): Pose hints — **BLOCKED — not in scope for this run** (0/3 complete)',
+    '- [ ] **7.1** must not count',
+  ].join('\n');
+  const { phases } = parseTasks(text);
+  assert.deepEqual(phases.map((p) => p.number), [1, 2, 3]);
+  const two = phases.find((p) => p.number === 2);
+  assert.equal(two.done, 2);
+  assert.equal(two.total, 2);
+});

@@ -42,6 +42,7 @@ import {
   writeRecord,
 } from '../lib/orca/read.js';
 import {
+  CHILD_WAIT_AGENTS,
   DSH_TIMER_SECONDS,
   DSH_WAIT_SAY,
   ESCALATION_CAP,
@@ -54,10 +55,17 @@ import {
   escalationsOf,
   reviewPlacement,
   sendCounts,
-  wantsDshChild,
+  wantsChildFact,
   wantsOpenQuestions,
+  childWaitSay,
   wantsPendingMail,
 } from '../lib/orca/decide.js';
+import {
+  ANTIGRAVITY_CHILD_ACTIVE_MS,
+  antigravityChildFact,
+  readAntigravityChild,
+  resolveAntigravityHome,
+} from '../lib/orca/antigravity.js';
 import {
   DSH_CHILD_ACTIVE_MS,
   dshChildFact,
@@ -79,6 +87,9 @@ import {
   reviewSpec,
   sendText,
   taskTitleOf,
+  CONDUCTOR_TAB_PREFIX,
+  WORKER_TAB_PREFIX,
+  conductorTitleOf,
   verifySpec,
 } from '../lib/orca/spec.js';
 import {
@@ -91,6 +102,7 @@ import {
   renderAction,
   runLine,
   runOrca,
+  TIMER_POLL_MS,
 } from '../lib/orca/steps.js';
 import {
   BRIEFS_EXCLUDE,
@@ -333,11 +345,11 @@ test('config: a text of exactly 64 KiB passes the cap', () => {
   assert.equal(parseOrcaConfig(text).state, 'valid');
 });
 
-test('config: the defaults fill every key, and verify and docs follow implement', () => {
+test('config: the defaults fill every key, and implementAdvanced, verify, and docs follow implement', () => {
   const empty = parseOrcaConfig('{"version":1,"orchestration":{}}');
   assert.equal(empty.state, 'valid');
   assert.deepEqual(empty.orchestration, {
-    stages: { plan: 'claude', implement: 'dsh', verify: 'dsh', review: 'claude', docs: 'dsh' },
+    stages: { plan: 'claude', implement: 'dsh', implementAdvanced: 'dsh', verify: 'dsh', review: 'claude', docs: 'dsh' },
     commit: 'phase',
     concurrent: true,
     steps: [],
@@ -350,6 +362,7 @@ test('config: the defaults fill every key, and verify and docs follow implement'
   assert.deepEqual(claude.orchestration.stages, {
     plan: 'claude',
     implement: 'claude',
+    implementAdvanced: 'claude',
     verify: 'claude',
     review: 'claude',
     docs: 'claude',
@@ -366,7 +379,7 @@ test('config: the defaults fill every key, and verify and docs follow implement'
     })
   );
   assert.deepEqual(set.orchestration, {
-    stages: { plan: 'dsh', implement: 'claude', verify: 'dsh', review: false, docs: 'dsh' },
+    stages: { plan: 'dsh', implement: 'claude', implementAdvanced: 'claude', verify: 'dsh', review: false, docs: 'dsh' },
     commit: 'feature',
     concurrent: false,
     steps: [],
@@ -709,10 +722,17 @@ test('decide A2: a tab that waits on a person is busy, so every call waits, and 
   assert.equal(normalizeWorker(/** @type {any} */ (ok({ state: 'ready', liveness: 'live', activity: 'idle', waitingOnHuman: 'unknown' }))).state, 'idle');
 });
 
-test('spec: only the plan spec asks in its own tab, and every other spec keeps the worker ask rule', () => {
-  const plan = planSpec({ feature: 'demo', epic: null, form: 'full' });
-  assert.ok(plan.includes('ask the user to choose'));
-  assert.ok(!plan.includes('run the `ask` command of your worker'));
+test('spec: every spec, the plan spec too, sends its questions to the coordinator with the worker ask command', () => {
+  const plan = planSpec({ feature: 'editor/base', epic: 'editor', form: 'full' });
+  assert.ok(plan.includes('run the `ask` command of your worker\n  preamble'));
+  assert.ok(plan.includes('Send each question to the coordinator'));
+  assert.ok(plan.includes('`[editor/base plan]`'), 'the plan question carries its tag');
+  assert.ok(plan.includes('Make no call to ask the user to choose in this tab'));
+  assert.ok(!plan.includes('Ask the user in your own tab'));
+  assert.ok(!plan.includes('in your own tab by the ask rule'));
+  const start = planSpec({ feature: 'demo', epic: null, form: 'start' });
+  assert.ok(start.includes('Send each question of the command to the coordinator'));
+  assert.ok(start.includes('`[demo plan]`'));
   const others = [
     phaseSpec({ feature: 'demo', epic: null, phase: { number: 1, name: 'A' } }),
     reviewSpec({ feature: 'demo', epic: null }),
@@ -722,7 +742,7 @@ test('spec: only the plan spec asks in its own tab, and every other spec keeps t
     fixSpec({ feature: 'demo', epic: null, phase: { number: 1, name: 'A' }, round: 1, evidence: 'x', verdictFile: 'v.md', verifies: false }),
     inboxSpec({ feature: 'demo', epic: null }),
   ];
-  for (const spec of others) {
+  for (const spec of [plan, ...others]) {
     assert.ok(spec.includes('run the `ask` command of your worker'));
     assert.ok(!spec.includes('Ask the user in your own tab'));
   }
@@ -1189,15 +1209,14 @@ const SPEC_CASES = [
     parts: [
       '# Beast Mode orca worker - demo, Plan\n',
       '1. Run the `/plan-feature demo` command as it is written, with the plan interview and its',
-      'stop check. Ask each question in your own tab by the ask rule below.',
-      '- Ask the user in your own tab, as a normal run of the command does: ask the user to choose, with the',
-      'Do not run the `ask` command',
+      'stop check. Send each question to the coordinator by the ask rule below.',
+      'Make no call to ask the user to choose in this tab: the person answers in the coordinator tab, and the',
+      'Wait for each reply.',
       '2. Do not wait at the approval step of `/plan-feature`. This run is the approval, so go on at once.',
       '3. Run the `/start-feature demo` command.',
       '`tasks.md` holds a `## Phase` section.',
     ],
-    absent: ['epic-resolution.md', 'part 5 of section 10', 'Start the question with', 'Ask the user nothing directly'],
-    nativeAsk: true,
+    absent: ['epic-resolution.md', 'part 5 of section 10', 'in your own tab', 'Do not run the `ask` command'],
   },
   {
     name: 'plan, start form, in an epic',
@@ -1208,8 +1227,7 @@ const SPEC_CASES = [
       '2. Run the `/start-feature editor/ux` command.',
       'The feature is part of the epic `editor`.',
     ],
-    absent: ['/plan-feature', 'Start the question with', 'Ask the user nothing directly'],
-    nativeAsk: true,
+    absent: ['/plan-feature', 'in your own tab', 'Do not run the `ask` command'],
   },
   {
     name: 'review',
@@ -1275,12 +1293,11 @@ const SPEC_CASES = [
   },
 ];
 
-for (const { name, spec, tag, parts, absent, nativeAsk } of SPEC_CASES) {
+for (const { name, spec, tag, parts, absent } of SPEC_CASES) {
   test(`spec: the ${name} spec holds its parts, names worker_done, and names no harness tool or path`, () => {
     const feature = tag.split(' ')[0];
-    // The plan spec asks in its own tab, so it holds no worker `ask` rule for a question.
-    const shared = sharedParts(feature, tag).filter((part) => !nativeAsk || !/`ask` command|Start the question with/.test(part));
-    for (const part of [...shared, ...parts]) {
+    // Every spec, the plan spec too, sends its questions to the coordinator by the worker `ask` rule.
+    for (const part of [...sharedParts(feature, tag), ...parts]) {
       assert.ok(spec.includes(part), `the ${name} spec lacks: ${part}`);
     }
     for (const part of absent) assert.ok(!spec.includes(part), `the ${name} spec holds: ${part}`);
@@ -1668,7 +1685,7 @@ function makeProject({
   docs = {},
 } = {}) {
   const root = createTempProjectRoot();
-  for (const id of ['claude', 'dsh']) {
+  for (const id of ['claude', 'dsh', 'antigravity']) {
     const dir = path.join(root, ...adapters[id].harnessRoot.split('/'));
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, '.beast-mode-manifest.json'), '{}\n');
@@ -1713,7 +1730,13 @@ function fakeRunner(answers) {
   /** @type {{ command: string, args: string[], timeoutMs: number }[]} */
   const calls = [];
   /** @type {import('../lib/orca/steps.js').Runner} */
+  /** @type {string[][]} */
+  const conductor = [];
   const runner = (command, args, options) => {
+    if (isConductorRename(command, args)) {
+      conductor.push([...args]);
+      return answers['conductor-rename'] ?? envelope({ terminal: args[3], title: args[5] });
+    }
     calls.push({ command, args: [...args], timeoutMs: options.timeoutMs });
     if (command === 'git') return defaultRunner(command, args, options);
     assert.equal(command, FAKE_ORCA, `the runner got the unexpected command ${command}`);
@@ -1727,7 +1750,20 @@ function fakeRunner(answers) {
     calls,
     orca: () => calls.filter((call) => call.command === FAKE_ORCA).map((call) => call.args),
     git: () => calls.filter((call) => call.command === 'git').map((call) => call.args),
+    /** The renames of the conductor tab, kept out of orca() so the call lists of the stages stay exact. */
+    conductor: () => conductor,
   };
+}
+
+/**
+ * The rename of the conductor tab that a fresh `next` call runs.
+ *
+ * @param {string} command
+ * @param {string[]} args
+ * @returns {boolean}
+ */
+function isConductorRename(command, args) {
+  return command === FAKE_ORCA && args[0] === 'terminal' && args[1] === 'rename' && String(args[5] ?? '').startsWith(CONDUCTOR_TAB_PREFIX);
 }
 
 /**
@@ -1829,7 +1865,7 @@ test('steps: one phase walks branch, start, wait, close, and commit with the exa
       '--spec-file',
       spec,
       '--task-title',
-      'demo: Phase 1 implement',
+      '[WRK] demo: Phase 1 implement',
       '--worktree',
       'current',
       '--agent',
@@ -2393,8 +2429,8 @@ const PHASE_2_CONFIG_CASES = [
     problems: [{ code: 'agent-not-object', at: '$.agents.claude' }],
   },
   {
-    name: 'an agent with env, args, and an unsafe command',
-    text: '{"version":1,"agents":{"dsh":{"env":{},"args":[],"command":"dsh;rm"}}}',
+    name: 'an agent with env, args that are not command words, and an unsafe command',
+    text: '{"version":1,"agents":{"dsh":{"env":{},"args":["a b"],"command":"dsh;rm"}}}',
     problems: [
       { code: 'agent-env', at: '$.agents.dsh.env' },
       { code: 'agent-args', at: '$.agents.dsh.args' },
@@ -2420,11 +2456,11 @@ for (const { name, text, problems } of PHASE_2_CONFIG_CASES) {
   });
 }
 
-test('config (Phase 2): every allowed value passes, a safe agent command passes, and another agent id stays unchecked', () => {
+test('config (Phase 2): every allowed value passes, a safe agent command passes, and a variant with its harness passes', () => {
   const read = parseOrcaConfig(
     JSON.stringify({
       version: 1,
-      agents: { claude: { command: 'claude' }, dsh: { command: 'dsh-personal .' }, codex: { env: {} } },
+      agents: { claude: { command: 'claude' }, dsh: { command: 'dsh-personal .' }, codex: { harness: 'claude', note: 'kept' } },
       orchestration: {
         stages: { plan: 'dsh', implement: 'claude', verify: 'claude', review: false, docs: 'dsh' },
         commit: 'feature',
@@ -2434,12 +2470,17 @@ test('config (Phase 2): every allowed value passes, a safe agent command passes,
     })
   );
   assert.equal(read.state, 'valid', JSON.stringify(read));
-  assert.deepEqual(read.orchestration.stages, { plan: 'dsh', implement: 'claude', verify: 'claude', review: false, docs: 'dsh' });
+  assert.deepEqual(read.orchestration.stages, { plan: 'dsh', implement: 'claude', implementAdvanced: 'claude', verify: 'claude', review: false, docs: 'dsh' });
   const commands = [
     ['dsh-personal', true],
     ['dsh-personal .', true],
     ['~/bin/dsh:x@1+2', true],
-    ['dsh --profile=x', false],
+    // A flag word takes "=" and every word takes ",". A word that does not start with "-" never takes "=".
+    ['dsh --profile=x', true],
+    ['claude --allowed-tools=Read,Write', true],
+    ['a,b', true],
+    ['FOO=1 dsh', false],
+    ['dsh x=y', false],
     ['a  b', false],
     ['', false],
     ['a;b', false],
@@ -3956,7 +3997,7 @@ test('note: note and send refuse a bad kind, a bad text file, a missing feature,
 
 const COMMAND_CONFIG = { version: 1, agents: { dsh: { command: 'dsh-personal .' } }, orchestration: { stages: { implement: 'dsh' } } };
 /** The answer of `terminal rename` (fix 6). */
-const RENAMED = envelope({ terminal: { handle: 'term-7', title: 'demo: Phase 1 implement' } });
+const RENAMED = envelope({ terminal: { handle: 'term-7', title: '[WRK] demo: Phase 1 implement' } });
 const TERMINAL_7 = envelope({ terminal: { handle: 'term-7', worktreeId: 'repo-1::/tmp/demo', title: null } });
 const IDLE_7 = envelope({ wait: { handle: 'term-7', condition: 'tui-idle', satisfied: true, status: 'running', exitCode: null } });
 const STARTED_7 = envelope({ runId: 'run-7', taskId: 'task-7', dispatchId: 'disp-7', state: 'ready' });
@@ -4021,11 +4062,11 @@ test('command: a phase start with a project command runs terminal create, the tu
       [
         ['terminal', 'create', '--worktree', 'current', '--command', 'dsh-personal .', '--json'],
         ['terminal', 'wait', '--terminal', 'term-7', '--for', 'tui-idle', '--timeout-ms', '60000', '--json'],
-        ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', 'demo: Phase 1 implement', '--terminal', 'term-7', '--worktree', 'current', '--json'],
+        ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', '[WRK] demo: Phase 1 implement', '--terminal', 'term-7', '--worktree', 'current', '--json'],
         // The submit loop of the dsh tab reads the tab one time, and the turn runs (fix 1).
         ['orchestration', 'worker-show', '--dispatch', 'disp-7', '--json'],
         // The rename of the tab runs after the submit loop (fix 6).
-        ['terminal', 'rename', '--terminal', 'term-7', '--title', 'demo: Phase 1 implement', '--json'],
+        ['terminal', 'rename', '--terminal', 'term-7', '--title', '[WRK] demo: Phase 1 implement', '--json'],
       ]
     );
     assert.deepEqual(calls.map((entry) => entry.timeoutMs), [30000, 75000, 150000, 30000, 30000]);
@@ -4110,7 +4151,7 @@ test('command: a failed start names the terminal and closes nothing, its retry o
       ['orchestration', 'worker-start', '--task', 'task-9', '--retry-of', 'disp-9', '--terminal', 'term-8', '--worktree', 'current', '--json'],
       ['orchestration', 'worker-show', '--dispatch', 'disp-10', '--json'],
       // A retry renames its new tab too (fix 6).
-      ['terminal', 'rename', '--terminal', 'term-8', '--title', 'demo: Phase 1 implement', '--json'],
+      ['terminal', 'rename', '--terminal', 'term-8', '--title', '[WRK] demo: Phase 1 implement', '--json'],
     ]);
     assert.deepEqual([retried.ok, retried.retry, retried.terminal, retried.dispatchId], [true, true, 'term-8', 'disp-10']);
   } finally {
@@ -4351,7 +4392,7 @@ const ENTER_1 = ['terminal', 'send', '--terminal', 'term-1', '--enter', '--json'
 /** The answer of a bare Enter that Orca took. */
 const ENTER_OK = envelope({ send: { handle: 'term-1', accepted: true, bytesWritten: 1 } });
 /** The rename of the tab in term-1 after a start (fix 6): the Task title of Phase 1. */
-const RENAME_1 = ['terminal', 'rename', '--terminal', 'term-1', '--title', 'demo: Phase 1 implement', '--json'];
+const RENAME_1 = ['terminal', 'rename', '--terminal', 'term-1', '--title', '[WRK] demo: Phase 1 implement', '--json'];
 /** A worker-start receipt of the agent path that names the terminal of the agent. */
 const RECEIPT_1 = envelope({ runId: 'run-1', taskId: 'task-1', dispatchId: 'disp-1', state: 'ready', terminal: 'term-1' });
 
@@ -4631,12 +4672,12 @@ test('dsh submit: the command path presses Enter in the terminal of the command'
     assert.deepEqual(all, [
       ['terminal', 'create', '--worktree', 'current', '--command', 'dsh-personal .', '--json'],
       ['terminal', 'wait', '--terminal', 'term-7', '--for', 'tui-idle', '--timeout-ms', '60000', '--json'],
-      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', 'demo: Phase 1 implement', '--terminal', 'term-7', '--worktree', 'current', '--json'],
+      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', '[WRK] demo: Phase 1 implement', '--terminal', 'term-7', '--worktree', 'current', '--json'],
       show,
       ['terminal', 'send', '--terminal', 'term-7', '--enter', '--json'],
       show,
       // The rename runs after the Enter loop, in the terminal of the command (fix 6).
-      ['terminal', 'rename', '--terminal', 'term-7', '--title', 'demo: Phase 1 implement', '--json'],
+      ['terminal', 'rename', '--terminal', 'term-7', '--title', '[WRK] demo: Phase 1 implement', '--json'],
     ]);
     assert.deepEqual(sleeps, [SUBMIT_DELAY_MS]);
     assert.deepEqual(
@@ -4656,7 +4697,7 @@ test('dsh submit: the agent path presses Enter in the terminal of the receipt, e
       view: { terminal: 'term-9' },
       enter: ['terminal', 'send', '--terminal', 'term-9', '--enter', '--json'],
       // The tab of the view is the tab to rename, when the receipt names none (fix 6).
-      rename: ['terminal', 'rename', '--terminal', 'term-9', '--title', 'demo: Phase 1 implement', '--json'],
+      rename: ['terminal', 'rename', '--terminal', 'term-9', '--title', '[WRK] demo: Phase 1 implement', '--json'],
     },
   ];
   for (const { receipt, view, enter, rename } of cases) {
@@ -4694,7 +4735,7 @@ test('dsh submit: a claude stage runs no submit loop on the agent path and on th
     const { json, all, sleeps } = submitStart(root, fake.runner);
     const spec = path.join(root, '.beast-mode', 'briefs', 'demo', 'orca-phase-1.md');
     assert.deepEqual(all, [
-      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', 'demo: Phase 1 implement', '--worktree', 'current', '--agent', 'claude', '--timeout-ms', '120000', '--json'],
+      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', '[WRK] demo: Phase 1 implement', '--worktree', 'current', '--agent', 'claude', '--timeout-ms', '120000', '--json'],
       // The tab of a claude stage gets the rename too, with no submit loop (fix 6).
       RENAME_1,
     ]);
@@ -4749,7 +4790,7 @@ test('tab title: the agent-path start runs terminal rename with the exact args a
     const { json, all } = submitStart(root, fake.runner);
     const spec = path.join(root, '.beast-mode', 'briefs', 'demo', 'orca-phase-1.md');
     assert.deepEqual(all, [
-      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', 'demo: Phase 1 implement', '--worktree', 'current', '--agent', 'claude', '--timeout-ms', '120000', '--json'],
+      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', '[WRK] demo: Phase 1 implement', '--worktree', 'current', '--agent', 'claude', '--timeout-ms', '120000', '--json'],
       RENAME_1,
     ]);
     assert.deepEqual([json.ok, json.tabTitled], [true, true]);
@@ -4765,7 +4806,7 @@ test('tab title: the command-path start runs terminal rename after the Enter loo
     const fake = submitFake(answers, [preTurn({ dispatchId: 'disp-7' }), turnStarted('disp-7')]);
     const { json, all } = submitStart(root, fake.runner);
     assert.deepEqual(all.slice(-3).map((args) => args.slice(0, 2)), [['terminal', 'send'], ['orchestration', 'worker-show'], ['terminal', 'rename']]);
-    assert.deepEqual(all.at(-1), ['terminal', 'rename', '--terminal', 'term-7', '--title', 'demo: Phase 1 implement', '--json']);
+    assert.deepEqual(all.at(-1), ['terminal', 'rename', '--terminal', 'term-7', '--title', '[WRK] demo: Phase 1 implement', '--json']);
     assert.deepEqual([json.ok, json.submit, json.tabTitled], [true, 'confirmed', true]);
   } finally {
     removeFixture(root);
@@ -4783,7 +4824,7 @@ test('tab title: a retry on the agent path and on the command path renames its n
     const before = fake.orca().length;
     const retried = orcaStep(root, [...PHASE_1_START, '--retry'], { runner: fake.runner }).json;
     assert.deepEqual([retried.ok, retried.retry, retried.tabTitled], [true, true, true]);
-    assert.deepEqual(fake.orca().slice(before).at(-1), ['terminal', 'rename', '--terminal', 'term-3', '--title', 'demo: Phase 1 implement', '--json']);
+    assert.deepEqual(fake.orca().slice(before).at(-1), ['terminal', 'rename', '--terminal', 'term-3', '--title', '[WRK] demo: Phase 1 implement', '--json']);
   } finally {
     removeFixture(root);
   }
@@ -4798,7 +4839,7 @@ test('tab title: a retry on the agent path and on the command path renames its n
     fake.answers['worker-show'] = turnStarted('disp-10');
     const retried = orcaStep(root, [...PHASE_1_START, '--retry'], { runner: fake.runner }).json;
     assert.deepEqual([retried.ok, retried.tabTitled], [true, true]);
-    assert.deepEqual(fake.orca().at(-1), ['terminal', 'rename', '--terminal', 'term-8', '--title', 'demo: Phase 1 implement', '--json']);
+    assert.deepEqual(fake.orca().at(-1), ['terminal', 'rename', '--terminal', 'term-8', '--title', '[WRK] demo: Phase 1 implement', '--json']);
   } finally {
     removeFixture(root);
   }
@@ -4847,7 +4888,7 @@ test('tab title: a start with no terminal handle runs no rename and adds no tabT
   try {
     const { json, all } = submitStart(root, submitFake({ 'terminal create': TERMINAL_7, 'terminal wait': IDLE_7, 'worker-start': STARTED_7 }, []).runner);
     assert.deepEqual([json.ok, json.tabTitled], [true, true]);
-    assert.deepEqual(all.at(-1), ['terminal', 'rename', '--terminal', 'term-7', '--title', 'demo: Phase 1 implement', '--json']);
+    assert.deepEqual(all.at(-1), ['terminal', 'rename', '--terminal', 'term-7', '--title', '[WRK] demo: Phase 1 implement', '--json']);
   } finally {
     removeFixture(root);
   }
@@ -5242,16 +5283,16 @@ test('dsh wait: a claude stage keeps the behavior of A4 byte for byte, and only 
   // The read: only an idle dsh tab, on an escalation wake for it or a fresh call, and never on a stop request.
   const active = dsh.record.active;
   const base = { fresh: false, wake: null, dispatch: null, stop: false };
-  assert.equal(wantsDshChild({ ...base, wake: 'escalation' }, active, idle), true);
-  assert.equal(wantsDshChild({ ...base, wake: 'escalation', dispatch: 'disp-1' }, active, idle), true);
-  assert.equal(wantsDshChild({ ...base, fresh: true }, active, idle), true);
-  assert.equal(wantsDshChild({ ...base, wake: 'escalation', dispatch: 'disp-other' }, active, idle), false);
-  assert.equal(wantsDshChild({ ...base, wake: 'worker_done' }, active, idle), false);
-  assert.equal(wantsDshChild(base, active, idle), false);
-  assert.equal(wantsDshChild({ ...base, fresh: true, stop: true }, active, idle), false);
-  assert.equal(wantsDshChild({ ...base, fresh: true }, { ...active, agent: 'claude' }, idle), false);
-  for (const state of ['busy', 'done', 'unknown', 'gone']) assert.equal(wantsDshChild({ ...base, fresh: true }, active, { state }), false);
-  assert.equal(wantsDshChild({ ...base, fresh: true }, null, idle), false);
+  assert.equal(wantsChildFact({ ...base, wake: 'escalation' }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, wake: 'escalation', dispatch: 'disp-1' }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, fresh: true }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, wake: 'escalation', dispatch: 'disp-other' }, active, idle), false);
+  assert.equal(wantsChildFact({ ...base, wake: 'worker_done' }, active, idle), false);
+  assert.equal(wantsChildFact(base, active, idle), false);
+  assert.equal(wantsChildFact({ ...base, fresh: true, stop: true }, active, idle), false);
+  assert.equal(wantsChildFact({ ...base, fresh: true }, { ...active, agent: 'claude' }, idle), false);
+  for (const state of ['busy', 'done', 'unknown', 'gone']) assert.equal(wantsChildFact({ ...base, fresh: true }, active, { state }), false);
+  assert.equal(wantsChildFact({ ...base, fresh: true }, null, idle), false);
 
   // A claude tab of a project with an active dsh session still gets the resume send.
   const setup = dshWaitSetup();
@@ -5354,8 +5395,8 @@ test('static: terminal close appears only in the terminalClose builder, and only
   assert.deepEqual(enclosing(/(?<!function )\bcloseOwnTerminal\(run/g), ['stepClose', 'stepCloseEpic']);
 });
 
-// Fix 6: `terminal rename` exists in the `terminalRename` builder only, and only the start paths call the builder.
-test('static: terminal rename appears only in the terminalRename builder, and only renameTab calls it', () => {
+// Fix 6: `terminal rename` exists in the `terminalRename` builder only, and only the start paths and the fresh conductor title call the builder.
+test('static: terminal rename appears only in the terminalRename builder, and only renameTab and titleConductor call it', () => {
   const dir = path.join(PLUGIN_ROOT, 'installer', 'lib', 'orca');
   for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.js'))) {
     const body = fs.readFileSync(path.join(dir, name), 'utf8');
@@ -5373,7 +5414,8 @@ test('static: terminal rename appears only in the terminalRename builder, and on
       const before = steps.slice(0, match.index);
       return [...before.matchAll(/^function (\w+)\(/gm)].pop()[1];
     });
-  assert.deepEqual(enclosing(/orcaCalls\.terminalRename\(/g), ['renameTab']);
+  // renameTab titles a worker tab, and titleConductor titles the tab of the conductor on a fresh call.
+  assert.deepEqual(enclosing(/orcaCalls\.terminalRename\(/g), ['titleConductor', 'renameTab']);
   assert.deepEqual(
     enclosing(/(?<!function )\brenameTab\(run/g),
     ['startStage', 'startNewLaneByCommand', 'startNewLane', 'stepStartEpic']
@@ -6274,29 +6316,72 @@ function taskTitleArg(args) {
 
 test('tab title: taskTitleOf leads with the feature leaf and names the work of each stage', () => {
   const title = (facts) => taskTitleOf({ feature: 'nebula-light', ...facts });
-  assert.equal(title({ stage: 'phase', phase: 2 }), 'nebula-light: Phase 2 implement');
-  assert.equal(title({ stage: 'verify', phase: 2 }), 'nebula-light: Phase 2 verify');
-  assert.equal(title({ stage: 'fix', phase: 2, round: 1 }), 'nebula-light: Phase 2 fix 1');
-  assert.equal(title({ stage: 'plan' }), 'nebula-light: plan');
-  assert.equal(title({ stage: 'review' }), 'nebula-light: review');
-  assert.equal(title({ stage: 'review-fix' }), 'nebula-light: review fixes');
-  assert.equal(title({ stage: 'docs' }), 'nebula-light: docs');
-  assert.equal(title({ stage: 'inbox' }), 'nebula-light: inbox');
-  assert.equal(title({ stage: 'step', command: '/update-astrophysics' }), 'nebula-light: step /update-astrophysics');
-  assert.equal(title({ stage: 'phase', phase: 0 }), 'nebula-light: Phase 0 implement', 'Phase 0 is a real phase');
-  assert.equal(taskTitleOf({ feature: 'map-view', stage: 'epic-docs' }), 'map-view: epic docs');
-  assert.equal(taskTitleOf({ feature: 'editor/base', stage: 'docs' }), 'base: docs', 'a lane feature gives its leaf');
+  assert.equal(title({ stage: 'phase', phase: 2 }), '[WRK] nebula-light: Phase 2 implement');
+  assert.equal(title({ stage: 'verify', phase: 2 }), '[WRK] nebula-light: Phase 2 verify');
+  assert.equal(title({ stage: 'fix', phase: 2, round: 1 }), '[WRK] nebula-light: Phase 2 fix 1');
+  assert.equal(title({ stage: 'plan' }), '[WRK] nebula-light: plan');
+  assert.equal(title({ stage: 'review' }), '[WRK] nebula-light: review');
+  assert.equal(title({ stage: 'review-fix' }), '[WRK] nebula-light: review fixes');
+  assert.equal(title({ stage: 'docs' }), '[WRK] nebula-light: docs');
+  assert.equal(title({ stage: 'inbox' }), '[WRK] nebula-light: inbox');
+  assert.equal(title({ stage: 'step', command: '/update-astrophysics' }), '[WRK] nebula-light: step /update-astrophysics');
+  assert.equal(title({ stage: 'phase', phase: 0 }), '[WRK] nebula-light: Phase 0 implement', 'Phase 0 is a real phase');
+  assert.equal(taskTitleOf({ feature: 'map-view', stage: 'epic-docs' }), '[WRK] map-view: epic docs');
+  assert.equal(taskTitleOf({ feature: 'editor/base', stage: 'docs' }), '[WRK] base: docs', 'a lane feature gives its leaf');
 });
 
 test('tab title: a long step command ends in an ellipsis and the title stays within 60 characters', () => {
   const command = `/run-the-whole-check ${'very-long-argument '.repeat(10)}`;
   const long = taskTitleOf({ feature: 'nebula-light', stage: 'step', command });
   assert.ok(long.length <= 60, `${long.length}: ${long}`);
-  assert.ok(long.startsWith('nebula-light: step /run-the-whole-check'));
+  assert.ok(long.startsWith('[WRK] nebula-light: step /run-the-whole-check'));
   assert.ok(long.endsWith('…'));
   const short = taskTitleOf({ feature: 'nebula-light', stage: 'step', command: '/ok' });
-  assert.equal(short, 'nebula-light: step /ok');
+  assert.equal(short, '[WRK] nebula-light: step /ok');
   assert.ok(taskTitleOf({ feature: 'f'.repeat(100), stage: 'phase', phase: 3 }).length <= 60, 'a long feature name stays within the cap');
+});
+
+test('tab title: a worker tab title starts [WRK] , and the conductor title starts [PRT] ', () => {
+  assert.equal(WORKER_TAB_PREFIX, '[WRK] ');
+  assert.equal(CONDUCTOR_TAB_PREFIX, '[PRT] ');
+  for (const stage of ['plan', 'phase', 'verify', 'fix', 'review', 'review-fix', 'docs', 'inbox', 'step', 'epic-docs']) {
+    assert.ok(taskTitleOf({ feature: 'demo', stage, phase: 1 }).startsWith(WORKER_TAB_PREFIX), stage);
+  }
+  assert.equal(conductorTitleOf({ epic: 'editor' }), '[PRT] orca epic editor');
+  assert.equal(conductorTitleOf({ feature: 'editor/base' }), '[PRT] orca feature editor/base');
+  const long = conductorTitleOf({ feature: `${'a'.repeat(40)}/${'b'.repeat(40)}` });
+  assert.ok(long.length <= 60 && long.startsWith(CONDUCTOR_TAB_PREFIX) && long.endsWith('…'), long);
+});
+
+test('tab title: a fresh next titles the conductor tab once, a later call does not, and a failed rename keeps the action', () => {
+  const root = makeProject();
+  try {
+    const fake = fakeRunner({ status: RUNNING });
+    let { code, json } = orcaStep(root, ['next', '--feature', 'demo', '--fresh'], { runner: fake.runner });
+    assert.equal(code, 0);
+    assertAction(json, 'branch');
+    assert.equal(json.conductorTabTitled, true);
+    assert.deepEqual(fake.conductor(), [['terminal', 'rename', '--terminal', 'term-test', '--title', '[PRT] orca feature demo', '--json']]);
+
+    ({ json } = orcaStep(root, ['next', '--feature', 'demo'], { runner: fake.runner }));
+    assertAction(json, 'branch');
+    assert.equal('conductorTabTitled' in json, false, 'a later call runs no rename');
+    assert.equal(fake.conductor().length, 1);
+
+    const refusedRename = { status: 1, signal: null, stdout: `${JSON.stringify({ ok: false, error: { code: 'terminal_not_found', message: 'No terminal.' } })}\n`, stderr: '', error: null };
+    const failing = fakeRunner({ status: RUNNING, 'conductor-rename': refusedRename });
+    ({ code, json } = orcaStep(root, ['next', '--feature', 'demo', '--fresh'], { runner: failing.runner }));
+    assert.equal(code, 0);
+    assertAction(json, 'branch');
+    assert.equal(json.conductorTabTitled, false);
+
+    const stopped = fakeRunner({ status: envelope({ app: { running: false }, runtime: { state: 'down', reachable: false }, graph: {} }) });
+    ({ json } = orcaStep(root, ['next', '--feature', 'demo', '--fresh'], { runner: stopped.runner }));
+    assert.equal(stopped.conductor().length, 0, 'no rename while Orca does not run');
+    assert.equal('conductorTabTitled' in json, false);
+  } finally {
+    removeFixture(root);
+  }
 });
 
 test('tab title: the agent-path start passes --task-title, a Phase 0 start too, and a retry passes none', () => {
@@ -6310,7 +6395,7 @@ test('tab title: the agent-path start passes --task-title, a Phase 0 start too, 
     const starts = () => fake.orca().filter((args) => args[1] === 'worker-start');
     const first = orcaStep(root, ['start', '--feature', 'demo', '--stage', 'phase', '--phase', '0'], { runner: fake.runner }).json;
     assert.equal(first.ok, true, JSON.stringify(first));
-    assert.equal(taskTitleArg(starts()[0]), 'demo: Phase 0 implement');
+    assert.equal(taskTitleArg(starts()[0]), '[WRK] demo: Phase 0 implement');
     for (const args of fake.orca()) assert.ok(!args.includes('--title'), `no pinned tab title: ${args.join(' ')}`);
   } finally {
     removeFixture(root);
@@ -6325,7 +6410,7 @@ test('tab title: the agent-path start passes --task-title, a Phase 0 start too, 
     step(['start', '--feature', 'demo', '--stage', 'phase', '--phase', '1', '--retry']);
     const starts = fake.orca().filter((args) => args[1] === 'worker-start');
     assert.equal(starts.length, 2);
-    assert.equal(taskTitleArg(starts[0]), 'demo: Phase 1 implement');
+    assert.equal(taskTitleArg(starts[0]), '[WRK] demo: Phase 1 implement');
     assert.equal(taskTitleArg(starts[1]), undefined, 'the retry keeps the title of its Task');
   } finally {
     removeFixture(retryRoot);
@@ -6342,7 +6427,7 @@ test('tab title: the command-path start passes --task-title on worker-start, and
     orcaStep(root, [...PHASE_1_START, '--retry'], { runner: fake.runner });
     const starts = fake.orca().filter((args) => args[1] === 'worker-start');
     assert.equal(starts.length, 2);
-    assert.equal(taskTitleArg(starts[0]), 'demo: Phase 1 implement');
+    assert.equal(taskTitleArg(starts[0]), '[WRK] demo: Phase 1 implement');
     assert.equal(taskTitleArg(starts[1]), undefined, 'the retry keeps the title of its Task');
     assert.ok(fake.orca().every((args) => !args.includes('--title')), 'no pinned tab title');
   } finally {
@@ -6362,7 +6447,7 @@ test('tab title: a step tab carries the step command, trimmed inside the cap', (
     const { json } = orcaStep(root, ['start', '--feature', 'demo', '--stage', 'step', '--phase', '0', '--step', '0'], { runner: fake.runner });
     assert.equal(json.ok, true, JSON.stringify(json));
     const title = taskTitleArg(fake.orca().find((args) => args[1] === 'worker-start') ?? []);
-    assert.ok(title && title.length <= 60 && title.startsWith('demo: step /check-phase demo 0'), String(title));
+    assert.ok(title && title.length <= 60 && title.startsWith('[WRK] demo: step /check-phase demo 0'), String(title));
     assert.ok(title.endsWith('…'), title);
   } finally {
     removeFixture(root);
@@ -6515,11 +6600,17 @@ test('fix 7: every wait names the backstop timer, and --wake timer judges an idl
   assert.equal(DSH_TIMER_SECONDS, 600);
 
   const wait = assertAction(decideFeature(facts({ record: dsh, worker: busy })), 'wait');
-  assert.deepEqual(wait.timer, { seconds: 600, statusEveryMinutes: 30, run: ['next', '--feature', 'demo', '--wake', 'timer'] });
+  assert.deepEqual(wait.timer, {
+    seconds: 600,
+    statusEveryMinutes: 30,
+    run: ['next', '--feature', 'demo', '--wake', 'timer'],
+    wait: ['timer', '--feature', 'demo', '--seconds', '600'],
+  });
   // The timer carries the configured seconds and status cadence of orca.json.
   const tuned = parseOrcaConfig(JSON.stringify({ ...DEFAULT_CONFIG, orchestration: { ...DEFAULT_CONFIG.orchestration, backstopSeconds: 900, statusEveryMinutes: 45 } }));
   const tunedWait = assertAction(decideFeature(facts({ config: tuned, record: dsh, worker: busy })), 'wait');
   assert.deepEqual([tunedWait.timer.seconds, tunedWait.timer.statusEveryMinutes], [900, 45]);
+  assert.deepEqual(tunedWait.timer.wait, ['timer', '--feature', 'demo', '--seconds', '900']);
   // Every wait names the timer, a claude tab too: Orca can fail to deliver wakes to the coordinator itself,
   // and it sends no wake for a claude turn that ended with no Stop hook (fix 8).
   assert.deepEqual(assertAction(decideFeature(facts({ record: claude, worker: busy })), 'wait').timer, wait.timer, 'a claude tab names the timer');
@@ -6534,7 +6625,7 @@ test('fix 7: every wait names the backstop timer, and --wake timer judges an idl
   assert.equal(assertAction(decideFeature(facts({ record: dsh, worker: idle })), 'wait').action, 'wait');
   assert.equal(assertAction(decideFeature(facts({ flags: timer, record: dsh, worker: idle })), 'send').reason, 'escalation');
   // It reads the subagent fact, so a dsh tab whose subagent still writes keeps the dsh wait and its timer.
-  assert.equal(wantsDshChild({ fresh: false, wake: 'timer', dispatch: null, stop: false }, dsh.record.active, idle), true);
+  assert.equal(wantsChildFact({ fresh: false, wake: 'timer', dispatch: null, stop: false }, dsh.record.active, idle), true);
   assert.equal(assertAction(decideFeature(facts({ flags: timer, record: dsh, worker: { ...idle, child } })), 'wait').say, DSH_WAIT_SAY);
   // A busy tab waits again, with no stop, and an idle claude tab is judged by the timer as a fresh call does.
   assertAction(decideFeature(facts({ flags: timer, record: dsh, worker: busy })), 'wait');
@@ -6555,7 +6646,10 @@ test('fix 7: both coordinator skills follow the timer of a wait quietly, keep it
     assert.ok(skill.includes('`sleep <seconds>`'), name);
     assert.ok(skill.includes('Start no watch script and no background command, apart from the one timer of The backstop timer.'), name);
     assert.ok(skill.includes('The one exception is the timer of The backstop timer'), name);
-    assert.ok(skill.includes('The timer reads no mail and runs no Orca command.'), name);
+    // Fix 14: the timer is the wait line, which ends early on mail that Orca holds while it runs.
+    assert.ok(skill.includes('1. Run the `wait` line of the timer as a shell command in the background'), name);
+    assert.ok(skill.includes('it ends early when new mail that Orca has not delivered reaches it. It runs no other Orca command.'), name);
+    assert.ok(skill.includes('one `wait` line, and then its `run` line.'), name);
     assert.ok(skill.includes('`orchestration.backstopSeconds`, default 600, and `orchestration.statusEveryMinutes`, default 30'), name);
     assert.ok(skill.includes('So every `wait` holds a `timer`, for every tab and every agent'), name);
     assert.ok(skill.includes('Orca can fail to deliver wakes to this tab itself'), name);
@@ -6765,6 +6859,77 @@ test('fix 9: wantsOpenQuestions reads the run mail only for a tab that rule A4 w
   assert.equal(wantsOpenQuestions(lost('worker_done', 'disp-2'), active, { state: 'idle', detail: [] }), true);
 });
 
+test('fix 14: the timer step ends early on new run mail that Orca holds, and runs to its end with none', () => {
+  // Seen 2026-11-27: Orca held every message to a Claude coordinator while its background `sleep` timer ran.
+  const root = makeProject({ config: { version: 1, orchestration: { stages: { implement: 'dsh' } } } });
+  try {
+    gitIn(root, ['switch', '-q', '-c', 'feat/demo']);
+    writeRecord(root, 'demo', recordWith({ agent: 'dsh' }).record);
+    const row = (/** @type {string} */ id, /** @type {string} */ type, delivered = null) =>
+      runMailRow({ id, type, from_handle: 'term-9', to_handle: 'run:run-1', delivered_at: delivered });
+    // Mail that is there at the start, and delivered mail, never end the timer.
+    const start = envelope({ messages: [row('msg_old', 'escalation'), row('msg_done', 'worker_done', '2026-11-27T10:00:00Z')] });
+    const fake = fakeRunner({ inbox: start });
+    let clock = NOW.getTime();
+    let polls = 0;
+    const sleep = (/** @type {number} */ ms) => {
+      clock += ms;
+      polls += 1;
+      if (polls === 3) fake.answers.inbox = envelope({ messages: [row('msg_old', 'escalation'), row('msg_q9', 'question')] });
+    };
+    const now = () => new Date(clock);
+    const early = orcaStep(root, ['timer', '--feature', 'demo', '--seconds', '600'], { runner: fake.runner, sleep, now }).json;
+    assert.equal(early.step, 'timer');
+    assert.equal(early.ended, 'mail');
+    assert.deepEqual(early.mail.map((/** @type {any} */ m) => [m.id, m.type]), [['msg_q9', 'question']]);
+    assert.equal(clock - NOW.getTime(), 3 * TIMER_POLL_MS, 'it ended on the poll that saw the new mail');
+    assert.deepEqual(fake.orca().at(-1), ['orchestration', 'inbox', '--terminal', 'run:run-1', '--limit', '50', '--full', '--json']);
+    // No new mail: it runs to its end, in polls of TIMER_POLL_MS, the last one short.
+    fake.answers.inbox = start;
+    clock = NOW.getTime();
+    polls = 0;
+    const quiet = orcaStep(root, ['timer', '--feature', 'demo', '--seconds', '70'], { runner: fake.runner, sleep: (ms) => (clock += ms), now }).json;
+    assert.equal(quiet.ended, 'time');
+    assert.equal(clock - NOW.getTime(), 70 * 1000);
+    // A failed read is no mail, so the timer still ends on time.
+    fake.answers.inbox = envelope({}, { ok: false, status: 1, stderr: 'boom' });
+    clock = NOW.getTime();
+    assert.equal(orcaStep(root, ['timer', '--feature', 'demo', '--seconds', '45'], { runner: fake.runner, sleep: (ms) => (clock += ms), now }).json.ended, 'time');
+    // A bad --seconds is a usage error.
+    for (const bad of [[], ['--seconds', '0'], ['--seconds', 'x'], ['--seconds', '5', '--epic', 'e']]) {
+      const ctx = { stdout: /** @type {any} */ ({ write: () => true }), cwd: root, pluginRoot: PLUGIN_ROOT, runner: fake.runner };
+      assert.throws(() => runOrca(['timer', '--feature', 'demo', ...bad, '--project', root], ctx), UsageError, JSON.stringify(bad));
+    }
+  } finally {
+    removeFixture(root);
+  }
+});
+
+test('fix 13: a busy tab with an open question gets the question action, and a judging call reads its run mail', () => {
+  // Seen 2026-11-27: a dsh phase tab ran `ask --wait` as a foreground command while its subagent worked. Orca
+  // showed it as working and typed no wake for the question, and every timer wake answered `wait` for 37 min.
+  const active = recordWith({ agent: 'dsh' }).record.active;
+  const busy = { state: 'busy', detail: [] };
+  assert.equal(wantsOpenQuestions({ wake: 'timer' }, active, busy), true);
+  assert.equal(wantsOpenQuestions({ wake: 'escalation', dispatch: 'disp-1' }, active, busy), true);
+  // A call that does not judge the tab (a plain next, or a wake of another tab) still makes no read.
+  assert.equal(wantsOpenQuestions({}, active, busy), false);
+  assert.equal(wantsOpenQuestions({ wake: 'escalation', dispatch: 'disp-2' }, active, busy), false);
+  const questions = openQuestions(/** @type {any} */ ({ kind: 'ok', result: { messages: [QUESTION_ROW] }, detail: [] }), { dispatchId: 'disp-1' });
+  for (const agent of ['dsh', 'claude']) {
+    const record = recordWith({ agent });
+    const action = assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: { ...busy, questions } })), 'question');
+    assert.equal(action.questions[0].id, 'msg_q1', agent);
+    // The question comes before undelivered mail too.
+    const mail = { ...busy, questions, mail: { messages: [{ id: 'msg_m' }], detail: [] } };
+    assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: mail })), 'question');
+  }
+  // With no open question, a busy tab still waits as before.
+  assert.notEqual(decideFeature(facts({ flags: { wake: 'timer' }, record: recordWith({ agent: 'dsh' }), worker: busy })).action, 'question');
+  // A stop request still stops first.
+  assert.notEqual(decideFeature(facts({ flags: { stop: true }, record: recordWith({ agent: 'dsh' }), worker: { ...busy, questions } })).action, 'question');
+});
+
 test('fix 7 with fix 9: a lost worker_done comes before an open question, and a lost escalation does not', () => {
   const record = recordWith({ agent: 'claude' });
   const questions = openQuestions(/** @type {any} */ ({ kind: 'ok', result: { messages: [QUESTION_ROW] }, detail: [] }), { dispatchId: 'disp-1' });
@@ -6858,4 +7023,229 @@ test('fix 7 (WSL): the host of the Orca CLI decides the spec path form, and a wr
   assert.equal(guess.starts.length, 1);
   assert.match(guess.json.say, /runs on linux/);
   assert.match(guess.json.say, /detected host: windows/);
+});
+
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Antigravity: the stage agent, the child wait (fix 2), and the mail read (fix 7)
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+/**
+ * A temporary agy data folder for the Antigravity wait tests. No test reads
+ * the real home: the step environment names this folder through
+ * ANTIGRAVITY_APP_DATA_DIR.
+ *
+ * @returns {{ base: string, home: string, agyHome: string }}
+ */
+function agyWaitSetup() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-agy-wait-'));
+  const home = path.join(base, 'home');
+  const agyHome = path.join(base, 'agy-data');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(path.join(agyHome, 'cache'), { recursive: true });
+  return { base, home, agyHome };
+}
+
+/**
+ * Make one agy conversation: a log whose first record starts at `opened`
+ * and whose last write is at `wrote`, the subagent links of `children`, and
+ * (for a top-level conversation) the workspace entry of `workspace`.
+ *
+ * @param {string} agyHome
+ * @param {string} id
+ * @param {{ opened: Date, wrote: Date, children?: string[], workspace?: string }} opts
+ */
+function agyConversation(agyHome, id, { opened, wrote, children = [], workspace }) {
+  const generated = path.join(agyHome, 'brain', id, '.system_generated');
+  fs.mkdirSync(path.join(generated, 'logs'), { recursive: true });
+  const log = path.join(generated, 'logs', 'transcript_full.jsonl');
+  fs.writeFileSync(log, `${JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: opened.toISOString() })}\n`);
+  fs.utimesSync(log, wrote, wrote);
+  if (children.length > 0) fs.mkdirSync(path.join(generated, 'subagents'), { recursive: true });
+  for (const child of children) {
+    fs.writeFileSync(path.join(generated, 'subagents', `${child}.json`), JSON.stringify({ conversationId: child, state: 'SUBAGENT_STATE_ALIVE' }));
+  }
+  if (workspace) {
+    const mapFile = path.join(agyHome, 'cache', 'last_conversations.json');
+    const map = fs.existsSync(mapFile) ? JSON.parse(fs.readFileSync(mapFile, 'utf8')) : {};
+    map[workspace] = id;
+    fs.writeFileSync(mapFile, JSON.stringify(map));
+  }
+}
+
+/**
+ * The step environment of an Antigravity wait test.
+ *
+ * @param {{ home: string, agyHome: string }} setup
+ * @param {Record<string, string>} [extra]
+ * @returns {Record<string, string | undefined>}
+ */
+function agyEnv(setup, extra = {}) {
+  const env = testEnv({ HOME: setup.home, ANTIGRAVITY_APP_DATA_DIR: setup.agyHome, ...extra });
+  if (!('ANTIGRAVITY_CONVERSATION_ID' in extra)) delete env.ANTIGRAVITY_CONVERSATION_ID;
+  return env;
+}
+
+test('antigravity: orca.json takes antigravity as a stage agent and a step agent, and the defaults stay claude and dsh', () => {
+  const config = parseOrcaConfig(
+    JSON.stringify({
+      ...DEFAULT_CONFIG,
+      orchestration: { ...DEFAULT_CONFIG.orchestration, stages: { plan: 'claude', implement: 'antigravity', review: 'claude' } },
+    })
+  );
+  assert.deepEqual(config.problems ?? [], []);
+  const stages = config.orchestration.stages;
+  assert.deepEqual([stages.plan, stages.implement, stages.verify, stages.review, stages.docs], ['claude', 'antigravity', 'antigravity', 'claude', 'antigravity']);
+  const defaults = parseOrcaConfig(JSON.stringify(DEFAULT_CONFIG)).orchestration.stages;
+  assert.deepEqual([defaults.plan, defaults.implement], ['claude', 'dsh']);
+});
+
+test('antigravity: CHILD_WAIT_AGENTS names dsh and antigravity, and the wait say names the agent', () => {
+  assert.deepEqual([...CHILD_WAIT_AGENTS], ['dsh', 'antigravity']);
+  assert.equal(childWaitSay('dsh'), DSH_WAIT_SAY);
+  assert.equal(childWaitSay('antigravity'), 'The antigravity worker waits on its own subagent. The run waits for its report.');
+});
+
+test('antigravity: an idle tab with an active subagent waits, an errored turn or a done stage still sends, and the reads match dsh', () => {
+  const idle = { state: 'idle', detail: [] };
+  const child = { active: true, detail: ['antigravity: 1 subagent of the tab wrote in the last 10 minutes, the newest 30 s ago.'] };
+  const agy = recordWith({ agent: 'antigravity' });
+
+  const waited = assertAction(decideFeature(facts({ flags: { wake: 'escalation' }, record: agy, worker: { ...idle, child } })), 'wait');
+  assert.equal(waited.say, childWaitSay('antigravity'));
+  assert.deepEqual(waited.detail, child.detail);
+  assert.equal(assertAction(decideFeature(facts({ flags: { wake: 'escalation' }, record: agy, worker: idle })), 'send').reason, 'escalation');
+  assert.equal(
+    assertAction(decideFeature(facts({ flags: { wake: 'escalation', stopReason: 'errored' }, record: agy, worker: { ...idle, child } })), 'send').reason,
+    'escalation'
+  );
+  assert.equal(
+    assertAction(decideFeature(facts({ flags: { wake: 'escalation' }, docs: phaseOneComplete(), record: agy, worker: { ...idle, child } })), 'send').reason,
+    'report'
+  );
+
+  const active = agy.record.active;
+  const base = { fresh: false, wake: null, dispatch: null, stop: false };
+  assert.equal(wantsChildFact({ ...base, wake: 'escalation' }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, fresh: true }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, fresh: true, stop: true }, active, idle), false);
+  assert.equal(wantsChildFact({ ...base, fresh: true }, active, { state: 'busy' }), false);
+  assert.equal(wantsPendingMail(base, active, idle), true);
+  assert.equal(wantsPendingMail(base, active, { state: 'busy' }), true);
+  assert.equal(wantsPendingMail(base, { ...active, agent: 'claude' }, idle), false);
+
+  // Undelivered mail to an Antigravity tab gets the send with --mail, as for dsh.
+  assert.equal(assertAction(decideFeature(facts({ record: agy, worker: { state: 'busy', detail: [], mail: STUCK_MAIL } })), 'send').run.at(-1), '--mail');
+});
+
+test('antigravity: the data folder comes from ANTIGRAVITY_APP_DATA_DIR, else ~/.gemini/antigravity-cli', () => {
+  assert.deepEqual(resolveAntigravityHome({ HOME: '/h', ANTIGRAVITY_APP_DATA_DIR: '/data/agy' }), { home: '/data/agy', source: 'environment' });
+  assert.deepEqual(resolveAntigravityHome({ HOME: '/h', ANTIGRAVITY_APP_DATA_DIR: '  ' }), { home: path.join('/h', '.gemini', 'antigravity-cli'), source: 'default' });
+  assert.deepEqual(resolveAntigravityHome({ HOME: '/h' }), { home: path.join('/h', '.gemini', 'antigravity-cli'), source: 'default' });
+});
+
+test('antigravity: the child fact finds the conversation of the tab, follows its subagents, and skips an older or excluded conversation', () => {
+  const setup = agyWaitSetup();
+  try {
+    const workspace = path.join(setup.base, 'worktree');
+    const read = (/** @type {Record<string, any>} */ patch = {}) =>
+      readAntigravityChild({ home: setup.agyHome, workspaces: [workspace], startedAt: ago(20 * MINUTE).toISOString(), now: NOW, ...patch });
+
+    // No conversation of the workspace yet.
+    let fact = read();
+    assert.deepEqual([fact.active, fact.conversation], [false, null]);
+    assert.match(fact.detail[0], /no conversation of the tab started after the tab/);
+
+    // A conversation that started before the tab is not the tab.
+    agyConversation(setup.agyHome, 'old-1', { opened: ago(40 * MINUTE), wrote: ago(39 * MINUTE), workspace });
+    assert.equal(read().conversation, null);
+
+    // The tab, a finished child, and an active grandchild.
+    agyConversation(setup.agyHome, 'lead-1', { opened: ago(19 * MINUTE), wrote: ago(2000), children: ['child-1'], workspace });
+    agyConversation(setup.agyHome, 'child-1', { opened: ago(18 * MINUTE), wrote: ago(15 * MINUTE), children: ['grand-1'] });
+    fact = read();
+    // child-1 already names grand-1, whose log does not exist yet: two subagents, none of them recent.
+    assert.deepEqual([fact.active, fact.conversation, fact.children, fact.recent], [false, 'lead-1', 2, 0]);
+    assert.equal(fact.detail[0], 'antigravity: no subagent of the tab wrote in the last 10 minutes (2 subagents in all).');
+
+    agyConversation(setup.agyHome, 'grand-1', { opened: ago(17 * MINUTE), wrote: ago(30 * 1000) });
+    fact = read();
+    assert.deepEqual([fact.active, fact.children, fact.recent, fact.newestAt], [true, 2, 1, ago(30 * 1000).toISOString()]);
+    assert.equal(fact.detail[0], 'antigravity: 1 subagent of the tab wrote in the last 10 minutes, the newest 30 s ago.');
+    assert.equal(read({ now: new Date(ago(30 * 1000).getTime() + ANTIGRAVITY_CHILD_ACTIVE_MS) }).active, true);
+    assert.equal(read({ now: new Date(ago(30 * 1000).getTime() + ANTIGRAVITY_CHILD_ACTIVE_MS + 1) }).active, false);
+
+    // The coordinator on Antigravity never counts as the tab.
+    assert.equal(read({ exclude: 'lead-1' }).conversation, null);
+    // No start time: no conversation can be told apart.
+    fact = read({ startedAt: null });
+    assert.equal(fact.active, false);
+    assert.match(fact.detail[0], /holds no start time/);
+    // A broken map and a missing data folder give "not active", never a throw.
+    fs.writeFileSync(path.join(setup.agyHome, 'cache', 'last_conversations.json'), '{not json');
+    assert.equal(read().active, false);
+    assert.equal(antigravityChildFact({ env: { ANTIGRAVITY_APP_DATA_DIR: path.join(setup.base, 'nowhere') }, now: NOW, active: { startedAt: ago(MINUTE).toISOString() }, workspace }).active, false);
+  } finally {
+    fs.rmSync(setup.base, { recursive: true, force: true });
+  }
+});
+
+test('antigravity: next waits on an active subagent of an idle Antigravity tab, with no send and no escalation count', () => {
+  const setup = agyWaitSetup();
+  const root = makeProject();
+  try {
+    gitIn(root, ['switch', '-q', '-c', 'feat/demo']);
+    writeRecord(root, 'demo', recordWith({ agent: 'antigravity', startedAt: ago(20 * MINUTE).toISOString() }).record);
+    agyConversation(setup.agyHome, 'lead-1', { opened: ago(19 * MINUTE), wrote: ago(2000), children: ['child-1'], workspace: fs.realpathSync(root) });
+    agyConversation(setup.agyHome, 'child-1', { opened: ago(18 * MINUTE), wrote: ago(30 * 1000) });
+    const fake = fakeRunner({ status: RUNNING, 'worker-show': idleShow(root), send: envelope({ message: { id: 'msg_1' } }) });
+    const env = agyEnv(setup);
+    for (const flags of [['--wake', 'escalation', '--dispatch', 'disp-1'], ['--fresh']]) {
+      const json = assertAction(orcaStep(root, ['next', '--feature', 'demo', ...flags], { runner: fake.runner, env }).json, 'wait');
+      assert.equal(json.say, childWaitSay('antigravity'));
+      assert.deepEqual(json.workers, [{ feature: 'demo', stage: 'phase', phase: 1, agent: 'antigravity', dispatchId: 'disp-1' }]);
+      assert.equal(json.detail[0], 'antigravity: 1 subagent of the tab wrote in the last 10 minutes, the newest 30 s ago.');
+      assert.equal(json.detail[1], `antigravity conversation: ${path.join(setup.agyHome, 'brain', 'lead-1')}.`);
+      assert.equal(json.detail[2], `antigravity home: ${setup.agyHome} (environment).`);
+    }
+    assert.equal(fake.orca().filter((args) => args[1] === 'send').length, 0, 'no send');
+    const active = readRecord(root, 'demo').record.active;
+    assert.deepEqual([active.escalations, active.sendBacks], [0, 0], 'no escalation count');
+
+    // The coordinator running inside the tab conversation itself: that conversation is no tab, so the resume send comes back.
+    const own = assertAction(
+      orcaStep(root, ['next', '--feature', 'demo', '--wake', 'escalation'], { runner: fake.runner, env: agyEnv(setup, { ANTIGRAVITY_CONVERSATION_ID: 'lead-1' }) }).json,
+      'send'
+    );
+    assert.equal(own.reason, 'escalation');
+  } finally {
+    removeFixture(root);
+    fs.rmSync(setup.base, { recursive: true, force: true });
+  }
+});
+
+test('fix 15: a busy, quiet dsh or Antigravity tab whose helper still writes waits, and with no live helper it gets the resume send', () => {
+  // Seen 2026-11-29: an Antigravity phase tab ran `invoke_subagent`. Orca showed the lead busy with no status for
+  // 18 min while its helper pulled weights, and `next` answered a timer wake with the resume send.
+  const child = { active: true, detail: ['A helper of the tab wrote 3 min ago.'] };
+  const stale = { state: 'busy', detail: [], quietMs: 18 * MINUTE };
+  const base = { fresh: false, wake: null, dispatch: null, stop: false };
+  for (const agent of ['antigravity', 'dsh']) {
+    const record = recordWith({ agent });
+    const active = record.record.active;
+    // The read: a busy tab reads the fact only when its turn is stale, and never on a stop request.
+    assert.equal(wantsChildFact({ ...base, wake: 'timer' }, active, stale), true, agent);
+    assert.equal(wantsChildFact(base, active, { ...stale, quietMs: MINUTE }), false, agent);
+    assert.equal(wantsChildFact({ ...base, stop: true }, active, stale), false, agent);
+    // A live helper: wait, with the child-wait say line.
+    const wait = assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: { ...stale, child } })), 'wait');
+    assert.equal(wait.say, childWaitSay(agent), agent);
+    // No live helper: the resume send of fix 8, as before.
+    assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: { ...stale, child: { active: false, detail: [] } } })), 'send');
+    assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: stale })), 'send');
+  }
+  // A claude tab reads no fact, and still gets the send.
+  const claude = recordWith({ agent: 'claude' });
+  assert.equal(wantsChildFact({ ...base, wake: 'timer' }, claude.record.active, stale), false);
+  assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record: claude, worker: { ...stale, child } })), 'send');
 });

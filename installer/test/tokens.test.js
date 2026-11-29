@@ -106,10 +106,10 @@ function cli(args, cwd) {
 // The registry
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test('the reader registry ships the two readers, and getReader returns null for every other id', () => {
-  assert.deepEqual(Object.keys(readers), ['claude', 'dsh']);
+test('the reader registry ships the three readers, and getReader returns null for every other id', () => {
+  assert.deepEqual(Object.keys(readers), ['antigravity', 'claude', 'dsh']);
 
-  for (const id of ['claude', 'dsh']) {
+  for (const id of ['antigravity', 'claude', 'dsh']) {
     const reader = getReader(id);
     assert.ok(reader, `the registry holds a reader for the harness "${id}"`);
     assert.equal(typeof reader, 'object');

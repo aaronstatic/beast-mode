@@ -39,7 +39,7 @@ import {
   readRecord,
   writeEpicRecord,
 } from '../lib/orca/read.js';
-import { docsSpec, epicDocsSpec, phaseSpec } from '../lib/orca/spec.js';
+import { CONDUCTOR_TAB_PREFIX, docsSpec, epicDocsSpec, phaseSpec } from '../lib/orca/spec.js';
 import { runLine, runOrca } from '../lib/orca/steps.js';
 import { createTempProjectRoot, removeFixture } from './helpers.js';
 
@@ -531,7 +531,12 @@ test('lanes: an item with two features starts both lanes in new child worktrees,
   );
   assert.equal(action.say, '2 tabs work: the Phase 1 tab of editor/base on dsh and the Phase 1 tab of editor/ux on dsh. Orca wakes this tab when one reports.');
   // Fix 7: one backstop timer for the group, and it names the epic run, not a lane.
-  assert.deepEqual(action.timer, { seconds: 600, statusEveryMinutes: 30, run: ['next', '--epic', 'editor', '--wake', 'timer'] });
+  assert.deepEqual(action.timer, {
+    seconds: 600,
+    statusEveryMinutes: 30,
+    run: ['next', '--epic', 'editor', '--wake', 'timer'],
+    wait: ['timer', '--epic', 'editor', '--seconds', '600'],
+  });
 
   // 4. ux reports first: its close wins while base still works.
   const uxDone = laneEntry('ux', { tasks: COMPLETE, record: uxBusy.record.record });
@@ -1055,8 +1060,14 @@ function envelope(result) {
 function fakeRunner(answers) {
   /** @type {{ command: string, args: string[] }[]} */
   const calls = [];
+  /** @type {string[][]} */
+  const conductor = [];
   /** @type {import('../lib/orca/exec.js').Runner} */
   const runner = (command, args, options) => {
+    if (command === FAKE_ORCA && args[0] === 'terminal' && args[1] === 'rename' && String(args[5] ?? '').startsWith(CONDUCTOR_TAB_PREFIX)) {
+      conductor.push([...args]);
+      return answers['conductor-rename'] ?? envelope({ terminal: args[3], title: args[5] });
+    }
     calls.push({ command, args: [...args] });
     if (command === 'git') return defaultRunner(command, args, options);
     assert.equal(command, FAKE_ORCA, `the runner got the unexpected command ${command}`);
@@ -1069,6 +1080,8 @@ function fakeRunner(answers) {
     answers,
     git: () => calls.filter((call) => call.command === 'git').map((call) => call.args),
     orca: () => calls.filter((call) => call.command !== 'git').map((call) => call.args),
+    /** The renames of the conductor tab, kept out of orca() so the call lists of the stages stay exact. */
+    conductor: () => conductor,
   };
 }
 
@@ -1129,6 +1142,9 @@ test('git: an epic lane builds on its own branch, merges --no-ff, records the me
     // 1. A fresh call on main makes the epic branch from main.
     let json = step(['next', '--epic', 'editor', '--fresh']);
     assert.deepEqual([json.action, json.run], ['branch', lineOf(root, ['branch', '--epic', 'editor'])]);
+    // The fresh call titles the tab of the conductor, and a later call does not.
+    assert.equal(json.conductorTabTitled, true);
+    assert.deepEqual(fake.conductor(), [['terminal', 'rename', '--terminal', 'term-test', '--title', '[PRT] orca epic editor', '--json']]);
     json = step(['branch', '--epic', 'editor']);
     assert.deepEqual([json.ok, json.created, json.base, json.branch], [true, true, 'main', 'epic/editor']);
     assert.equal(headOf(root), 'epic/editor');
@@ -1312,7 +1328,7 @@ test('git: the epic docs tab starts on epic/<epic> with its spec, takes a send, 
     assert.equal(readEpicRecord(root, 'editor').record.active.dispatchId, 'disp-9');
     // The Task title of the epic tab leads with the epic (fix 5).
     const startArgs = fake.orca().find((args) => args[1] === 'worker-start');
-    assert.equal(startArgs?.[startArgs.indexOf('--task-title') + 1], 'editor: epic docs');
+    assert.equal(startArgs?.[startArgs.indexOf('--task-title') + 1], '[WRK] editor: epic docs');
     assert.equal(step(start).code, 'tab-active');
 
     assert.equal(step(['send', '--epic', 'editor', '--reason', 'open-tasks']).code, 'nothing-open');
@@ -1378,8 +1394,14 @@ function laneOrca(root) {
   const state = { refuseRemoval: false, count: 0 };
   /** @type {{ command: string, args: string[] }[]} */
   const calls = [];
+  /** @type {string[][]} */
+  const conductor = [];
   /** @type {import('../lib/orca/exec.js').Runner} */
   const runner = (command, args, options) => {
+    if (command === FAKE_ORCA && args[0] === 'terminal' && args[1] === 'rename' && String(args[5] ?? '').startsWith(CONDUCTOR_TAB_PREFIX)) {
+      conductor.push([...args]);
+      return envelope({ terminal: args[3], title: args[5] });
+    }
     calls.push({ command, args: [...args] });
     if (command === 'git') return defaultRunner(command, args, options);
     assert.equal(command, FAKE_ORCA, `the runner got the unexpected command ${command}`);
@@ -1421,6 +1443,7 @@ function laneOrca(root) {
     wtRoot,
     orca: () => calls.filter((entry) => entry.command === FAKE_ORCA).map((entry) => entry.args),
     git: () => calls.filter((entry) => entry.command === 'git').map((entry) => entry.args),
+    conductor: () => conductor,
   };
 }
 
@@ -1445,7 +1468,7 @@ test('lanes: git: two lanes start with new-child, build in their worktrees, repo
     // The submit loop of the dsh tab reads the tab one time after the start, and the turn runs (fix 1).
     assert.deepEqual(fake.orca().at(-1), ['orchestration', 'worker-show', '--dispatch', 'disp-1', '--json']);
     assert.deepEqual(fake.orca().at(-2), [
-      'orchestration', 'worker-start', '--spec-file', mainSpec, '--task-title', 'base: Phase 1 implement', '--worktree', 'new-child', '--name', 'base', '--base-branch', 'epic/editor',
+      'orchestration', 'worker-start', '--spec-file', mainSpec, '--task-title', '[WRK] base: Phase 1 implement', '--worktree', 'new-child', '--name', 'base', '--base-branch', 'epic/editor',
       '--agent', 'dsh', '--timeout-ms', '120000', '--json',
     ]);
     for (const [key, value] of [['base', 'epic/editor'], ['epic', 'editor'], ['feature', 'editor/base']]) {
@@ -1629,11 +1652,11 @@ test('command: lanes: git: a new lane with a project command makes its worktree 
       ['worktree', 'create', '--name', 'base', '--parent-worktree', 'active', '--base-branch', 'epic/editor', '--json'],
       ['terminal', 'create', '--worktree', selector, '--command', 'dsh-personal', '--json'],
       ['terminal', 'wait', '--terminal', 'term-1', '--for', 'tui-idle', '--timeout-ms', '60000', '--json'],
-      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', 'base: Phase 1 implement', '--terminal', 'term-1', '--worktree', selector, '--json'],
+      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', '[WRK] base: Phase 1 implement', '--terminal', 'term-1', '--worktree', selector, '--json'],
       // The submit loop of the dsh tab reads the tab one time, and the turn runs (fix 1).
       ['orchestration', 'worker-show', '--dispatch', 'disp-1', '--json'],
       // The rename runs after the submit loop, with the Task title (fix 6).
-      ['terminal', 'rename', '--terminal', 'term-1', '--title', 'base: Phase 1 implement', '--json'],
+      ['terminal', 'rename', '--terminal', 'term-1', '--title', '[WRK] base: Phase 1 implement', '--json'],
     ]);
     assert.deepEqual(
       [json.ok, json.placement, json.path, json.terminal, json.readyState, json.worktree, json.worktreeId, json.branch, json.dispatchId],
@@ -1664,9 +1687,9 @@ test('command: lanes: git: a new lane with a project command makes its worktree 
     assert.deepEqual(fake.orca().slice(before), [
       ['terminal', 'create', '--worktree', selector, '--command', 'dsh-personal', '--json'],
       ['terminal', 'wait', '--terminal', 'term-2', '--for', 'tui-idle', '--timeout-ms', '60000', '--json'],
-      ['orchestration', 'worker-start', '--spec-file', path.join(tree, '.beast-mode', 'briefs', 'editor', 'base', 'orca-docs.md'), '--task-title', 'base: docs', '--terminal', 'term-2', '--worktree', selector, '--json'],
+      ['orchestration', 'worker-start', '--spec-file', path.join(tree, '.beast-mode', 'briefs', 'editor', 'base', 'orca-docs.md'), '--task-title', '[WRK] base: docs', '--terminal', 'term-2', '--worktree', selector, '--json'],
       ['orchestration', 'worker-show', '--dispatch', 'disp-2', '--json'],
-      ['terminal', 'rename', '--terminal', 'term-2', '--title', 'base: docs', '--json'],
+      ['terminal', 'rename', '--terminal', 'term-2', '--title', '[WRK] base: docs', '--json'],
     ]);
     assert.deepEqual([json.ok, json.placement, json.path, json.terminal, json.dispatchId], [true, 'worktree', 'command', 'term-2', 'disp-2']);
     assert.ok(
@@ -1890,10 +1913,10 @@ test('command: lanes: git: when Orca refuses the new worktree, the run stops lan
     assert.deepEqual(fake.orca().slice(before), [
       ['terminal', 'create', '--worktree', 'current', '--command', 'dsh-personal', '--json'],
       ['terminal', 'wait', '--terminal', 'term-1', '--for', 'tui-idle', '--timeout-ms', '60000', '--json'],
-      ['orchestration', 'worker-start', '--spec-file', path.join(root, '.beast-mode', 'briefs', 'editor', 'base', 'orca-phase-1.md'), '--task-title', 'base: Phase 1 implement', '--terminal', 'term-1', '--worktree', 'current', '--json'],
+      ['orchestration', 'worker-start', '--spec-file', path.join(root, '.beast-mode', 'briefs', 'editor', 'base', 'orca-phase-1.md'), '--task-title', '[WRK] base: Phase 1 implement', '--terminal', 'term-1', '--worktree', 'current', '--json'],
       // The submit loop of the dsh tab reads the tab one time, and the turn runs (fix 1).
       ['orchestration', 'worker-show', '--dispatch', 'disp-1', '--json'],
-      ['terminal', 'rename', '--terminal', 'term-1', '--title', 'base: Phase 1 implement', '--json'],
+      ['terminal', 'rename', '--terminal', 'term-1', '--title', '[WRK] base: Phase 1 implement', '--json'],
     ]);
     assert.deepEqual([json.ok, json.placement], [true, 'current']);
     assert.equal(headOf(root), 'feat/editor/base');
@@ -1927,7 +1950,7 @@ test('tab title: a new-child lane start on the agent path renames the tab of the
     const json = step(['start', '--feature', 'editor/base', '--epic', 'editor', '--stage', 'phase', '--phase', '1']);
     assert.deepEqual([json.ok, json.placement, json.tabTitled], [true, 'new-child', true], JSON.stringify(json));
     assert.deepEqual(seen.at(-2).slice(0, 2), ['orchestration', 'worker-show']);
-    assert.deepEqual(seen.at(-1), ['terminal', 'rename', '--terminal', 'term-disp-1', '--title', 'base: Phase 1 implement', '--json']);
+    assert.deepEqual(seen.at(-1), ['terminal', 'rename', '--terminal', 'term-disp-1', '--title', '[WRK] base: Phase 1 implement', '--json']);
   } finally {
     removeFixture(root);
     removeFixture(fake.wtRoot);
@@ -1941,12 +1964,12 @@ test('tab title: git: the epic docs start renames its tab, and a failed rename k
       const fake = fakeRunner({
         'worker-start': envelope({ runId: 'run-9', taskId: 'task-9', dispatchId: 'disp-9', state: 'ready', terminal: 'term-9' }),
         'worker-show': envelope({ dispatchId: 'disp-9', state: 'ready', stage: 'input_accepted', liveness: 'live', activity: 'working' }),
-        terminal: refusedRename ? refused('terminal_not_found', 'No terminal term-9.') : envelope({ terminal: { handle: 'term-9', title: 'editor: epic docs' } }),
+        terminal: refusedRename ? refused('terminal_not_found', 'No terminal term-9.') : envelope({ terminal: { handle: 'term-9', title: '[WRK] editor: epic docs' } }),
       });
       gitIn(root, ['switch', '-q', '-c', 'epic/editor', 'main']);
       const json = orcaStep(root, ['start', '--epic', 'editor', '--stage', 'epic-docs'], fake.runner);
       assert.deepEqual([json.ok, json.dispatchId, json.tabTitled], [true, 'disp-9', !refusedRename], JSON.stringify(json));
-      assert.deepEqual(fake.orca().at(-1), ['terminal', 'rename', '--terminal', 'term-9', '--title', 'editor: epic docs', '--json']);
+      assert.deepEqual(fake.orca().at(-1), ['terminal', 'rename', '--terminal', 'term-9', '--title', '[WRK] editor: epic docs', '--json']);
       assert.equal(fake.orca().filter((args) => args[1] === 'rename').length, 1);
       assert.equal(readEpicRecord(root, 'editor').record.active.dispatchId, 'disp-9');
     } finally {
@@ -2042,4 +2065,33 @@ test('lanes: git: two diverged lane branches both merge --no-ff, and a conflicti
     removeFixture(second);
     removeFixture(other.wtRoot);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Agent variants: rule E5 checks the harness of implementAdvanced while a
+// phase that a plan flags advanced has work
+// ---------------------------------------------------------------------------
+
+test('epic decide E5: implementAdvanced counts only while a feature holds an advanced phase with work, by the harness of its variant', () => {
+  const config = parseOrcaConfig(
+    JSON.stringify({
+      version: 1,
+      agents: { 'claude-opus': { harness: 'claude', args: ['--model', 'opus'] } },
+      orchestration: { stages: { plan: 'dsh', implement: 'dsh', implementAdvanced: 'claude-opus', review: false } },
+    })
+  );
+  assert.equal(config.state, 'valid', JSON.stringify(config));
+  const advanced = (name, tasks = OPEN) => {
+    const entry = featureEntry(name, { tasks });
+    entry.docs.advancedPhases = [1];
+    return entry;
+  };
+
+  const stopped = assertStop(decideEpic(epicFacts({ config, harnesses: ['dsh'], features: [featureEntry('base'), advanced('ux')] })), 'harness-missing');
+  assert.ok(stopped.detail.includes('stages.implementAdvanced is "claude-opus", on the harness claude.'), JSON.stringify(stopped.detail));
+  assert.match(stopped.fix, /"beast-mode install claude"/);
+
+  // No feature flags a phase: the advanced agent is never used, so dsh alone runs the epic.
+  const plain = decideEpic(epicFacts({ config, harnesses: ['dsh'] }));
+  assert.notEqual(plain.reason, 'harness-missing', JSON.stringify(plain));
 });

@@ -28,8 +28,19 @@
  * @property {string[]} ask The lines that end the ask rule. They name the question prefix.
  * @property {string[]} inbox The inbox rule.
  * @property {string[]} done The done proof.
- * @property {string[]} [askRule] A full replacement of the ask rule. The plan spec sets it.
  */
+
+/**
+ * The data rule of every spec. A verifier subagent closed a throwaway compose
+ * project with `docker compose down -v` and deleted the four data volumes of
+ * the project's stack (2026-11-27). The rule reaches the tab here, and every
+ * subagent through the data sentence of section 7 of phase-handoff.md.
+ */
+const DATA_RULE = [
+  '- Delete no data that you did not make in this run: no volume, database, bucket, or data directory.',
+  '  Run no teardown that deletes data, such as `docker compose down -v` or `docker volume rm`. Every',
+  '  agent prompt that you write holds the data sentence of section 7.',
+];
 
 /** The inbox rule of the phase spec: the phase tab acts on the line at part 5 of section 10. */
 const PHASE_INBOX = [
@@ -60,13 +71,17 @@ function askTail(tag) {
 }
 
 /**
- * The ask rule of the plan spec: the plan tab asks the user in its own tab,
- * as a normal run of `/plan-feature` does, and the person answers there.
+ * The rest of the ask rule of the plan spec. The plan tab sends each
+ * question to the coordinator as an Orca `question` message, the same
+ * mechanism the phase tabs use, so the person answers in the coordinator tab
+ * and never has to find the plan tab. The coordinator answers with
+ * `beast-mode orca reply`, and the reply wakes the plan tab.
  */
-const PLAN_ASK_RULE = [
-  '- Ask the user in your own tab, as a normal run of the command does: ask the user to choose, with the',
-  '  tool that `.beast-mode/harness.md` names. The person answers in this tab. Do not run the `ask` command',
-  '  of your worker preamble for a question. Wait for each answer. A wait on a person is not a stop.',
+const PLAN_ASK_TAIL = [
+  '  Make no call to ask the user to choose in this tab: the person answers in the coordinator tab, and the',
+  '  reply reaches you as a message. Number the options, and put the recommended option first. One round of',
+  '  the plan interview, or its stop check, goes in one `ask` message. Wait for each reply. A wait on a reply',
+  '  is not a stop.',
 ];
 
 /**
@@ -83,7 +98,7 @@ const DELEGATE_RULE = [
 ];
 
 /**
- * Render one spec: the header, the read list, the work part, the five
+ * Render one spec: the header, the read list, the work part, the
  * rules, and the done proof.
  *
  * @param {SpecParts} parts
@@ -115,10 +130,9 @@ function render(parts) {
     '',
     'Rules:',
     '- Make no git write. No commit, branch, merge, stash, reset, or push. The coordinator owns git.',
-    ...(parts.askRule ?? [
-      '- Ask the user nothing directly. For an answer that you need, run the `ask` command of your worker',
-      ...parts.ask,
-    ]),
+    ...DATA_RULE,
+    '- Ask the user nothing directly. For an answer that you need, run the `ask` command of your worker',
+    ...parts.ask,
     ...parts.inbox,
     ...DELEGATE_RULE,
     '- Touch no shared or production environment.',
@@ -360,9 +374,9 @@ export function fixSpec({ feature, epic, phase, round, evidence, verdictFile, ve
 /**
  * The spec of the plan tab. The full form runs `/plan-feature`, then
  * `/start-feature`. The start form, for a feature whose `implementation.md`
- * exists, runs `/start-feature` only. The tab asks every question in its
- * own tab with the native ask tool, and it does not wait at the approval
- * step.
+ * exists, runs `/start-feature` only. The tab sends every question to the
+ * coordinator with the `ask` command of the worker preamble, and it does
+ * not wait at the approval step.
  *
  * @param {{ feature: string, epic: string | null, form: 'full' | 'start' }} facts
  * @returns {string}
@@ -373,15 +387,15 @@ export function planSpec({ feature, epic, form }) {
   const work = full
     ? [
         `1. Run the \`/plan-feature ${feature}\` command as it is written, with the plan interview and its`,
-        '   stop check. Ask each question in your own tab by the ask rule below.',
+        '   stop check. Send each question to the coordinator by the ask rule below.',
         '2. Do not wait at the approval step of `/plan-feature`. This run is the approval, so go on at once.',
         `3. Run ${start}`,
-        '   Ask each question of this command in your own tab too.',
+        '   Send each question of this command to the coordinator too.',
       ]
     : [
         '1. `implementation.md` exists, so the plan is written. Write no new plan.',
         `2. Run ${start}`,
-        '   Ask each question of the command in your own tab by the ask rule below.',
+        '   Send each question of the command to the coordinator by the ask rule below.',
       ];
   return render({
     feature,
@@ -396,8 +410,7 @@ export function planSpec({ feature, epic, form }) {
     ],
     heading: 'Run the plan:',
     work,
-    ask: [],
-    askRule: PLAN_ASK_RULE,
+    ask: [...askTail(`${feature} plan`), ...PLAN_ASK_TAIL],
     inbox: STAGE_INBOX,
     done: [
       'Done proof: run `worker_done` from your worker preamble only when `implementation.md` and `tasks.md`',
@@ -739,8 +752,28 @@ export function stepSpec({ target, epic, point, command, verdictFile }) {
 /** The longest tab title (fix 5). */
 export const TASK_TITLE_MAX = 60;
 
+/** The prefix of the title of every worker tab, so a person tells a worker tab from the conductor at a glance. */
+export const WORKER_TAB_PREFIX = '[WRK] ';
+
+/** The prefix of the title of the conductor tab, the tab of `/orca-feature` or `/orca-epic`. */
+export const CONDUCTOR_TAB_PREFIX = '[PRT] ';
+
 /**
- * The title of the Orca Task of a first start (fix 5): `<leaf>: <work>`.
+ * The title of the conductor tab: `[PRT] orca epic <epic>` or
+ * `[PRT] orca feature <path>`. A fresh `next` call renames the tab of the
+ * conductor to it. The title stays within TASK_TITLE_MAX characters.
+ *
+ * @param {{ epic?: string | null, feature?: string | null }} target
+ * @returns {string}
+ */
+export function conductorTitleOf({ epic = null, feature = null }) {
+  const work = epic ? `orca epic ${epic}` : `orca feature ${feature ?? ''}`.trim();
+  const title = `${CONDUCTOR_TAB_PREFIX}${work}`;
+  return title.length > TASK_TITLE_MAX ? `${title.slice(0, TASK_TITLE_MAX - 1).trimEnd()}…` : title;
+}
+
+/**
+ * The title of the Orca Task of a first start (fix 5): `[WRK] <leaf>: <work>`.
  * Orca shows it as the tab title (`getAgentRowPrimaryText` reads the Task
  * title). The leaf of the feature comes first, so the tabs of one run sort
  * together. A step command that is too long ends in an ellipsis, so the
@@ -763,7 +796,7 @@ export function taskTitleOf({ feature, stage, phase = null, round = null, comman
   else if (stage === 'epic-docs') work = 'epic docs';
   else if (stage === 'step') work = `step ${(command ?? '').replace(/\s+/g, ' ').trim()}`.trim();
   else work = stage;
-  const head = `${leaf}: `;
+  const head = `${WORKER_TAB_PREFIX}${leaf}: `;
   const room = TASK_TITLE_MAX - head.length;
   if (work.length > room) work = room > 1 ? `${work.slice(0, room - 1).trimEnd()}…` : work.slice(0, Math.max(room, 0));
   return `${head}${work}`.slice(0, TASK_TITLE_MAX);

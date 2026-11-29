@@ -41,6 +41,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { agentLaunch } from './read.js';
 import { findOnPath } from './setup.js';
 
 /** A child session that wrote in this window counts as active: 10 minutes (fix 2). */
@@ -215,21 +216,31 @@ function readWrapper(file) {
 }
 
 /**
- * The file that `agents.dsh.command` runs: its first word, found on PATH.
- * A word with a path separator or a leading `~` is a path, and a relative
- * one resolves against the workspace, where Orca runs the command.
+ * The launch command of the `dsh` agent of a valid orca.json: the command of
+ * `agents.dsh`, else `dsh`, with its `args` (agentLaunch() of read.js). Null
+ * when `agents.dsh` names no command and no `args`.
  *
  * @param {import('./read.js').OrcaConfigRead | null | undefined} config
+ * @returns {string | null}
+ */
+function dshCommandOf(config) {
+  return agentLaunch(config && config.state === 'valid' ? config.config : null, 'dsh')?.command ?? null;
+}
+
+/**
+ * The file that a launch command runs: its first word, found on PATH. A
+ * word with a path separator or a leading `~` is a path, and a relative one
+ * resolves against the workspace, where Orca runs the command.
+ *
+ * @param {string | null} command
  * @param {Record<string, string | undefined>} env
  * @param {string} platform
  * @param {string} cwd The workspace of the tab.
  * @param {string} home The home folder of the user.
  * @returns {string | null}
  */
-function wrapperOf(config, env, platform, cwd, home) {
-  if (!config || config.state !== 'valid' || !isPlainObject(config.config.agents)) return null;
-  const entry = config.config.agents.dsh;
-  const word = isPlainObject(entry) && typeof entry.command === 'string' ? entry.command.trim().split(' ')[0] : '';
+function wrapperOf(command, env, platform, cwd, home) {
+  const word = typeof command === 'string' ? command.trim().split(' ')[0] : '';
   if (!word) return null;
   const expanded = expandTilde(word, home);
   const isPath = expanded !== word || word.includes('/') || (platform === 'win32' && word.includes('\\'));
@@ -238,17 +249,20 @@ function wrapperOf(config, env, platform, cwd, home) {
 
 /**
  * The dsh home of a stage tab, in this order: the first `DSH_HOME=` line of
- * the wrapper that `agents.dsh.command` names on PATH, the `DSH_HOME` of the
- * environment, then `~/.dsh`. The `agents.dsh` entry of orca.json holds no
- * `env` key, because the shared launch rules refuse it (`agent-env`).
+ * the wrapper that the launch command of the tab names on PATH, the
+ * `DSH_HOME` of the environment, then `~/.dsh`. `command` is that launch
+ * command: the command of the tab of an agent variant, or null for a tab on
+ * the agent path. With no `command` (undefined), the launch command of
+ * `agents.dsh` names the wrapper. An agent entry of orca.json holds no `env`
+ * key, because the shared launch rules refuse it (`agent-env`).
  *
  * @param {{ config: import('./read.js').OrcaConfigRead | null | undefined, env: Record<string, string | undefined>,
- *   platform: string, cwd: string }} opts `cwd`: the workspace of the tab.
+ *   platform: string, cwd: string, command?: string | null }} opts `cwd`: the workspace of the tab.
  * @returns {{ home: string, source: 'wrapper' | 'environment' | 'default', wrapper: string | null }}
  */
-export function resolveDshHome({ config, env, platform, cwd }) {
+export function resolveDshHome({ config, env, platform, cwd, command }) {
   const user = userHome(env);
-  const wrapper = wrapperOf(config, env, platform, cwd, user);
+  const wrapper = wrapperOf(command === undefined ? dshCommandOf(config) : command, env, platform, cwd, user);
   const text = wrapper ? readWrapper(wrapper) : null;
   const fromWrapper = text === null ? null : wrapperHome(text, user);
   if (fromWrapper) return { home: fromWrapper, source: 'wrapper', wrapper };
@@ -417,16 +431,17 @@ function realOf(dir) {
 /**
  * The child-activity fact of one idle dsh tab: the dsh home of the stage,
  * then the session folders of the workspace of the tab (the path as Orca
- * names it, and its real path). Never throws: a fault gives "not active",
- * so the run keeps the resume send of rule A4.
+ * names it, and its real path). `command` is the launch command of the tab
+ * (resolveDshHome()). Never throws: a fault gives "not active", so the run
+ * keeps the resume send of rule A4.
  *
  * @param {{ config: import('./read.js').OrcaConfigRead | null | undefined, env: Record<string, string | undefined>,
- *   platform: string, now: Date, active: Record<string, any>, workspace: string }} opts
+ *   platform: string, now: Date, active: Record<string, any>, workspace: string, command?: string | null }} opts
  * @returns {DshChildFact}
  */
-export function dshChildFact({ config, env, platform, now, active, workspace }) {
+export function dshChildFact({ config, env, platform, now, active, workspace, command }) {
   try {
-    const found = resolveDshHome({ config, env, platform, cwd: workspace });
+    const found = resolveDshHome({ config, env, platform, cwd: workspace, command });
     const real = realOf(workspace);
     const fact = readDshChild({
       home: found.home,

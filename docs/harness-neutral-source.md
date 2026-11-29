@@ -29,6 +29,7 @@ beast-mode/
 │   ├── dev-docs/                       # feature doc templates
 │   ├── formats/                        # shared reference files
 │   └── harness/                        # one glossary per harness
+│       ├── antigravity.md
 │       ├── claude.md
 │       └── dsh.md
 ├── dev/agents/                         # repo-only agents, never shipped
@@ -237,7 +238,7 @@ The installer writes one output root per harness, plus one shared output root.
 4. `installer-cli` owns the render step, the adapters, and the manifests. This contract owns the input shape only.
 5. The CLI writes one manifest per harness inside the harness root, at `<harnessRoot>/.beast-mode-manifest.json`. The manifest lists every source-backed file the CLI wrote, with a sha256. Three files carry no manifest entry, because the core synthesizes them rather than copying a source file: the version marker at `<harnessRoot>/.beast-mode-version`, `.beast-mode/harness.md`, and `.beast-mode/version.json`.
 6. A harness adapter lives at `installer/adapters/<id>.js`, where `<id>` is the basename of `templates/harness/<id>.md`. It implements `destination`, `mapFrontmatter`, `renderBody`, `extraFiles`, and `check`.
-7. The Claude adapter renders into `.claude/`. The dsh adapter renders into `.agents/`. A dsh agent renders as a flat skill, `.agents/skills/<name>.md`, with `user-invocable: false`.
+7. The Claude adapter renders into `.claude/`. The dsh adapter renders into `.agents/`. A dsh agent renders as a flat skill, `.agents/skills/<name>.md`, with `user-invocable: false`. The Antigravity adapter renders the dsh shape into `.agent/`: skills at `.agent/skills/<name>/SKILL.md`, and each agent as the flat file `.agent/skills/<name>.md` with `user-invocable: false`.
 
 ---
 

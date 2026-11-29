@@ -2,6 +2,8 @@
 
 Beast Mode is a **human-in-the-loop workflow for AI-assisted, spec-driven development**. It is explicitly not "vibe coding." Every feature is planned and approved before implementation begins, and built-in review and evaluation gates keep you in the loop throughout. The workflow is: plan → approve → implement → test → review. You can ask Claude Code to drive the whole cycle autonomously, but the default is a workflow designed to keep you informed and in control at every step.
 
+Beast Mode runs on three harnesses: Claude Code (as a plugin), DeepSeek Harness (dsh, as an npm bundle), and the Google Antigravity CLI (`agy`, through the Beast Mode CLI). One project can hold all three installs.
+
 Based on the Reddit post: **"Claude Code is a beast: Tips from 6 months of hardcore use"**
 
 ---
@@ -50,7 +52,7 @@ This sets up your project with command skills in `.claude/skills/`, agents, and 
 
 **Session Review** — Read the log of one session, not the code, with `/review-session`. It ranks findings that each quote one step, and it applies the ones you pick: a pointer, a check, or a rule line.
 
-**Orca Orchestration** — Run a feature or an epic as Orca agent tabs, one fresh tab per phase, with `/orca-feature`, `/orca-epic`, and `/orca-setup`. See [Orca Orchestration](docs/orca-orchestration.md).
+**Orca Orchestration** — Run a feature or an epic as Orca agent tabs, one fresh tab per phase, with `/orca-feature`, `/orca-epic`, and `/orca-setup`. Each stage (plan, implement, verify, review, docs) and each custom step can run on Claude Code, dsh, Antigravity, or a named variant of one with its own flags (see [Orca agent variants](#orca-agent-variants)). The conductor tab asks every question, plan questions included, with a select box, and tab titles start with `[PRT]` (the conductor) or `[WRK]` (a worker). No agent deletes data it did not make. See [Orca Orchestration](docs/orca-orchestration.md).
 
 **Feature Pane** — In Claude Code 2.1.287 or later, `/feature [name]` opens a pane that shows the path, the status, the progress, the current phase with its tasks, and the open bugs of a feature. The pane redraws after an edit of the shown docs, and it starts no model request. An older release keeps every skill and command.
 
@@ -101,9 +103,51 @@ Then run `/install-beast-mode`. Files land in `.agents/skills/` and the shared `
 
 A dsh web session also shows a "Beast Mode" tab beside the Chat tab. The tab holds the whole dashboard: seven run buttons on a feature page, three on an epic page, and a plain textarea editor in place of the rich one. Each button starts a new session and queues the matching command. Update the panel with `dsh plugin --profile <name> update beast-mode`, then reload the web UI. See [The dsh web panel](docs/dsh-web-panel.md) for the full guide.
 
+## Google Antigravity CLI
+
+Beast Mode also runs on the Google Antigravity CLI (`agy`), 1.5.18 and later. Install it from the project root with the Beast Mode CLI:
+
+```
+node <plugin root>/installer/bin/beast-mode.js install antigravity
+```
+
+Files land in `.agent/skills/` and the shared `.beast-mode/` directory. Run each command as `/<name>` in `agy`. Antigravity also reads `.agents/skills/`, the dsh root, but the `.agent/` copy of a command wins, so a project can hold both installs.
+
+An Antigravity tab can take any stage of an Orca run: set `antigravity` in `orchestration.stages` of `.beast-mode/orca.json`, or pick it in `/orca-setup`. See [Orca orchestration](docs/orca-orchestration.md).
+
+## Orca agent variants
+
+Name as many agents as you like in `.beast-mode/orca.json`. Each one is based on `claude`, `dsh`, or `antigravity` and carries its own command-line flags. Any Orca stage or custom step can then name it. `stages.implementAdvanced` builds each phase that the plan flags as needing an advanced dev agent (an `**Agent tier: ADVANCED**` line), and every other phase uses `stages.implement`.
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "dsh": { "command": "dsh-personal" },
+    "claude-opus":  { "harness": "claude", "args": ["--model", "opus"] },
+    "claude-fable": { "harness": "claude", "args": ["--model", "claude-fable-5-2"] }
+  },
+  "orchestration": {
+    "stages": {
+      "plan": "claude-opus",
+      "implement": "dsh",
+      "implementAdvanced": "claude-opus",
+      "verify": "antigravity",
+      "review": "claude-fable",
+      "docs": "dsh"
+    },
+    "steps": [
+      { "after": "feature", "command": "/review-ux {feature}", "agent": "claude-fable" }
+    ]
+  }
+}
+```
+
+Here standard phases build on dsh, advanced phases build in Claude Code on Opus, Antigravity verifies each phase, and reviews run in Claude Code on Fable. A variant tab behaves as its harness does. `/orca-setup` offers every variant whose binary is on PATH and whose harness is installed. See [Agent variants](docs/orca-orchestration.md#agent-variants) for the full rules.
+
 ## Several harnesses on one project
 
-Install Beast Mode for Claude Code and for dsh in the same project. `.beast-mode/version.json` records both harnesses, and `.beast-mode/harness.md` holds one section per harness so each reads only its own tools. Run `beast-mode upgrade` with no harness to upgrade every installed harness in one run, and `beast-mode status` to see them all at a glance. See [Several harnesses on one project](docs/multi-harness.md) for the full guide.
+Install Beast Mode for Claude Code, dsh, and Antigravity in the same project. `.beast-mode/version.json` records every installed harness, and `.beast-mode/harness.md` holds one section per harness so each reads only its own tools. Run `beast-mode upgrade` with no harness to upgrade every installed harness in one run, and `beast-mode status` to see them all at a glance. See [Several harnesses on one project](docs/multi-harness.md) for the full guide.
 
 ## Upgrading
 

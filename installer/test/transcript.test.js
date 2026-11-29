@@ -884,9 +884,14 @@ function withEnv(tree, fn) {
     CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID,
     DSH_SESSION_ID: process.env.DSH_SESSION_ID,
     BEAST_MODE_ZSTD: process.env.BEAST_MODE_ZSTD,
+    ANTIGRAVITY_APP_DATA_DIR: process.env.ANTIGRAVITY_APP_DATA_DIR,
+    ANTIGRAVITY_CONVERSATION_ID: process.env.ANTIGRAVITY_CONVERSATION_ID,
   };
   process.env.CLAUDE_CONFIG_DIR = tree.claudeRoot;
   process.env.DSH_HOME = tree.dshRoot;
+  // No Antigravity data: the real ~/.gemini/antigravity-cli never reaches a test.
+  process.env.ANTIGRAVITY_APP_DATA_DIR = path.join(tree.claudeRoot, '..', 'antigravity-absent');
+  delete process.env.ANTIGRAVITY_CONVERSATION_ID;
   delete process.env.DSH_SESSION_ID;
   delete process.env.BEAST_MODE_ZSTD;
   if (typeof tree.session === 'string') process.env.CLAUDE_CODE_SESSION_ID = tree.session;

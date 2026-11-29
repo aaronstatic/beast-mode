@@ -43,7 +43,8 @@ The object holds these fields:
 
 - `orca`: `found`, `running`, `detail`.
 - `harnesses`: each installed harness, with `id`, `command`, `onPath`, and `usable`.
-- `usable`: the ids that you may offer.
+- `variants`: each agent variant of `agents` in `.beast-mode/orca.json` (a name that runs one of the harnesses with its own command line), with `name`, `harness`, `launch` (its launch command, or null), `command` (the binary that PATH must hold), `installed`, `onPath`, and `usable`.
+- `usable`: the agent names that you may offer: the usable built-in ids, then the usable variant names.
 - `config`: `file`, `state`, `problems`, `hasOrchestration`, `orchestration`, `resolved`, `launchTable`.
 - `suggested`: `stages` and `source`.
 - `projectSkills`: the skills of the project, each with `harness`, `name`, `description`, and `path`. A skill that Beast Mode ships is not in the list.
@@ -70,17 +71,18 @@ ORCA SETUP
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Settings file: <config.file> (<config.state>)
 Usable agents: <usable, with commas>
-Commands: <each harness id with its command, such as claude=claude, dsh=dsh-personal>
-Plan / Build / Verify / Review / Docs: <the five values>
+Commands: <each harness id with its command, such as claude=claude, dsh=dsh-personal, antigravity=agy>
+Variants: <each variant with its harness and launch, such as claude-opus=claude --model opus (claude), or none>
+Plan / Build / Advanced build / Verify / Review / Docs: <the six values>
 Commit: <phase | feature>    Concurrent: <true | false>
 Backstop timer: <n> s    Status line at most every: <n> min
 Step round cap: <n>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-Take each command from `harnesses[].command`. It is the first word of `agents.<id>.command` in `config.agents`, else the id. A project command of `orca.json` starts the tab of that agent. Ask no question about commands: the user edits `agents` by hand or in the launch settings.
+Take each command from `harnesses[].command`. It is the first word of the launch command of the agent in `config.agents`, else the binary of the harness. Take each variant from `variants`, with its `launch`, else the words `default launch`, and its `harness`. A launch command of `orca.json` starts the tab of that agent. Ask no question about commands or variants: the user edits `agents` by hand, or the command of a built-in agent in the launch settings.
 
-Take the five values from `config.resolved.stages`, the commit value from `config.resolved.commit`, and the concurrent value from `config.resolved.concurrent`, when `config.hasOrchestration` is true. Else take the stages from `suggested.stages` and say where they come from: `suggested.source` is `launch-table` (the nine-button table of the launch settings) or `defaults`. Name the commit value as `phase` and the concurrent value as `true`, the defaults.
+Take the six values from `config.resolved.stages`, the commit value from `config.resolved.commit`, and the concurrent value from `config.resolved.concurrent`, when `config.hasOrchestration` is true. Else take the stages from `suggested.stages` and say where they come from: `suggested.source` is `launch-table` (the nine-button table of the launch settings) or `defaults`. Name the commit value as `phase` and the concurrent value as `true`, the defaults.
 
 Take the backstop timer from `config.resolved.backstopSeconds`, the status cadence from `config.resolved.statusEveryMinutes`, and the step round cap from `config.resolved.stepRoundCap`, when `config.hasOrchestration` is true. Else name the defaults of `numberSettings`: `backstopSeconds.default` (600), `statusEveryMinutes.default` (30), and `stepRoundCap.default` (3).
 
@@ -88,24 +90,25 @@ Take the backstop timer from `config.resolved.backstopSeconds`, the status caden
 
 ## The questions
 
-Use two calls of "ask the user to choose" for the agents, one for the backstop timer and the step round cap, then the steps round below. Put the **current** value first in each option list, and mark it as the recommended option. With no current value, put the **suggested** value first. Offer only ids from `usable`. When `usable` holds one id, still ask, with that one id.
+Use two calls of "ask the user to choose" for the agents, one for the backstop timer and the step round cap, then the steps round below. Put the **current** value first in each option list, and mark it as the recommended option. With no current value, put the **suggested** value first. Offer only names from `usable`: the built-in ids and the variant names. When `usable` holds one name, still ask, with that one name. When `usable` holds more names than one question can show, show the current value and the suggested value first, then as many others as fit, and the user may type any other name of `usable`.
 
 ### Call 1: the four agents
 
 | Question | Options | Meaning |
 |---|---|---|
-| Plan | the usable ids | The agent that runs `/plan-feature` and `/start-feature`. |
-| Build | the usable ids | The agent that builds each phase. The key is `implement`. |
-| Verify | the usable ids | The agent that verifies a phase and fixes it. The same id as Build means no separate verify tab. |
-| Review | the usable ids, then `off` | The agent that runs the cross-phase review. `off` means no review. |
+| Plan | the usable names | The agent that runs `/plan-feature` and `/start-feature`. |
+| Build | the usable names | The agent that builds each phase. The key is `implement`. |
+| Verify | the usable names | The agent that verifies a phase. The same name as the agent of a phase means no separate verify tab for that phase. |
+| Review | the usable names, then `off` | The agent that runs the cross-phase review. `off` means no review. |
 
-For Review, the same id as Build means the review runs in the last phase tab. `off` is an option in every list, and it is never the first one, unless the current value is `false`.
+For Review, the same name as the agent of the last phase means the review runs in that phase tab. `off` is an option in every list, and it is never the first one, unless the current value is `false`.
 
-### Call 2: docs, commit, and concurrency
+### Call 2: advanced build, docs, commit, and concurrency
 
 | Question | Options | Meaning |
 |---|---|---|
-| Docs | the usable ids | The agent that writes the docs at the end of a feature. Put the Build answer first. |
+| Advanced build | the usable names | The agent that builds each phase that the plan flags for an advanced dev agent (a `**Agent tier: ADVANCED**` line), and its fix tabs. The key is `implementAdvanced`. Put the Build answer first, unless the current value differs. The same name as Build builds every phase on one agent. |
+| Docs | the usable names | The agent that writes the docs at the end of a feature. Put the Build answer first. |
 | Commit | `phase`, `feature` | `phase` commits after each phase. `feature` commits one time at the end. Recommend the current value, else `phase`. |
 | Concurrent | `true`, `false` | `true` lets the lanes of an epic run side by side. `false` runs one lane at a time. Recommend the current value, else `true`. |
 
@@ -144,7 +147,7 @@ Show each candidate as one step line with three parts:
 |---|---|
 | Point (`after`) | `phase`, `feature`, or `epic`. A review of one feature fits `feature`. A review of an epic fits `epic`. A check of one phase fits `phase`. |
 | Command | Starts with `/`, one line, 1 to 200 characters. Put tokens in it: `{feature}` and `{phase}` after a phase, `{feature}` after a feature, `{epic}` after the epic. No other token is valid. |
-| Agent | `claude` or `dsh`. Use an id from `usable`. Recommend the Review agent of call 1. |
+| Agent | `claude`, `dsh`, `antigravity`, or a variant name. Use a name from `usable`. Recommend the Review agent of call 1. |
 
 Example: `{ "after": "feature", "command": "/review-ux {feature}", "agent": "claude" }`.
 
@@ -165,6 +168,7 @@ The writer replaces the whole `orchestration` object, so a patch with no `steps`
   "stages": {
     "plan": "claude",
     "implement": "dsh",
+    "implementAdvanced": "dsh",
     "verify": "dsh",
     "review": "claude",
     "docs": "dsh"
@@ -199,7 +203,7 @@ Stop when the user ends the run, when a stop of step 2 applies, or after the res
 
 ## Notes
 
-- Offer only usable ids. A usable id is an installed harness whose command is on `PATH`. The worker tab needs the Beast Mode files of its harness, and the CLI must start.
-- The writer keeps unknown keys and their order, so the launch settings of the Orca panel and this command share the file.
-- `verify` and `docs` follow `implement` when the file names no value. A changed Build answer therefore opens no surprise verify tab.
+- Offer only usable names. A usable built-in id is an installed harness whose command is on `PATH`. A usable variant is a variant whose harness is installed and whose binary is on `PATH`. The worker tab needs the Beast Mode files of its harness, and the CLI must start.
+- The writer keeps unknown keys and their order, and it never changes `agents`, so the launch settings of the Orca panel and this command share the file. A stage that names a variant that `agents` does not define is refused.
+- `implementAdvanced`, `verify`, and `docs` follow `implement` when the file names no value. A changed Build answer therefore opens no surprise verify tab.
 - Use only the neutral terms of `.beast-mode/harness.md`. Name no tool of a harness.

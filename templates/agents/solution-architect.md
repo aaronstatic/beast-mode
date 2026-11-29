@@ -65,4 +65,4 @@ Focus on WHAT to build and WHY, reference skills for HOW.
 - Break phases into granular, actionable tasks
 - Scale detail to the feature's complexity
 - Write Definition of Done criteria specific enough that an independent evaluator could verify them
-- Complete the architectural thinking here. Name each integration point and each migration risk. Name each phase that needs an **advanced dev agent** (`opus`) in place of a standard dev agent (`sonnet`). The command `/proceed` reads these flags, and it routes the work with them
+- Complete the architectural thinking here. Name each integration point and each migration risk. For each phase that needs an **advanced dev agent** (`opus`) in place of a standard dev agent (`sonnet`), write the line `**Agent tier: ADVANCED**` in the section of that phase, optionally followed by the agent name. The command `/proceed` reads these flags, and it routes the work with them. `/orca-feature` and `/orca-epic` build that phase, and its fixes, on `stages.implementAdvanced`

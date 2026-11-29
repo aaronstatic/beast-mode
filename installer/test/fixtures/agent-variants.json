@@ -1,0 +1,515 @@
+{
+  "$comment": "The shared table of the agent rules of .beast-mode/orca.json. installer/test/orca-variants.test.js runs it through installer/lib/orca/read.js and orca/src/launch/rules.test.ts runs it through orca/src/launch/rules.ts, so the two validators answer every row the same. A row holds no orchestration and no commands key: each validator checks one of those alone.",
+  "schema": [
+    {
+      "name": "the motivating file: dsh with a project command, two claude variants with args",
+      "text": "{\"version\":1,\"agents\":{\"dsh\":{\"command\":\"dsh-personal\"},\"claude-opus\":{\"harness\":\"claude\",\"args\":[\"--model\",\"opus\"]},\"claude-fable\":{\"harness\":\"claude\",\"args\":[\"--model\",\"claude-fable-5-2\"]}}}",
+      "problems": []
+    },
+    {
+      "name": "a built-in that names its own harness",
+      "text": "{\"version\":1,\"agents\":{\"claude\":{\"harness\":\"claude\",\"args\":[\"--model\",\"opus\"]}}}",
+      "problems": []
+    },
+    {
+      "name": "a variant of each harness, one with no command line at all",
+      "text": "{\"version\":1,\"agents\":{\"dsh-fast\":{\"harness\":\"dsh\",\"command\":\"dsh-fast-wrapper\"},\"agy-pro\":{\"harness\":\"antigravity\",\"args\":[\"--model\",\"pro\"]},\"alias\":{\"harness\":\"claude\"}}}",
+      "problems": []
+    },
+    {
+      "name": "an empty args list and a hand key in a variant",
+      "text": "{\"version\":1,\"agents\":{\"quiet\":{\"harness\":\"dsh\",\"args\":[],\"note\":\"kept\"}}}",
+      "problems": []
+    },
+    {
+      "name": "flag words with = and , in args and in a command",
+      "text": "{\"version\":1,\"agents\":{\"tools\":{\"harness\":\"claude\",\"command\":\"claude --allowed-tools=Read,Write\",\"args\":[\"--model=opus\",\"-p=1\"]}}}",
+      "problems": []
+    },
+    {
+      "name": "a variant named constructor is an own key, never the prototype",
+      "text": "{\"version\":1,\"agents\":{\"constructor\":{\"harness\":\"claude\"}}}",
+      "problems": []
+    },
+    {
+      "name": "a name of exactly 32 characters",
+      "text": "{\"version\":1,\"agents\":{\"axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\":{\"harness\":\"claude\"}}}",
+      "problems": []
+    },
+    {
+      "name": "a command of exactly 200 characters",
+      "text": "{\"version\":1,\"agents\":{\"long\":{\"harness\":\"claude\",\"command\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}}",
+      "problems": []
+    },
+    {
+      "name": "a harness binary and args of exactly 200 characters",
+      "text": "{\"version\":1,\"agents\":{\"long\":{\"harness\":\"dsh\",\"args\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "problems": []
+    },
+    {
+      "name": "a built-in that names another harness",
+      "text": "{\"version\":1,\"agents\":{\"dsh\":{\"harness\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-harness",
+          "at": "$.agents.dsh.harness"
+        }
+      ]
+    },
+    {
+      "name": "a variant with no harness",
+      "text": "{\"version\":1,\"agents\":{\"fast\":{\"command\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-harness",
+          "at": "$.agents.fast.harness"
+        }
+      ]
+    },
+    {
+      "name": "a variant with a harness outside the three",
+      "text": "{\"version\":1,\"agents\":{\"gem\":{\"harness\":\"gemini\"}}}",
+      "problems": [
+        {
+          "code": "agent-harness",
+          "at": "$.agents.gem.harness"
+        }
+      ]
+    },
+    {
+      "name": "a variant whose harness is not a string",
+      "text": "{\"version\":1,\"agents\":{\"gem\":{\"harness\":[\"claude\"]}}}",
+      "problems": [
+        {
+          "code": "agent-harness",
+          "at": "$.agents.gem.harness"
+        }
+      ]
+    },
+    {
+      "name": "a name with an upper-case letter",
+      "text": "{\"version\":1,\"agents\":{\"Claude-Opus\":{\"harness\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-name",
+          "at": "$.agents.Claude-Opus"
+        }
+      ]
+    },
+    {
+      "name": "a name with a space takes the bracket path",
+      "text": "{\"version\":1,\"agents\":{\"my agent\":{\"harness\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-name",
+          "at": "$.agents[\"my agent\"]"
+        }
+      ]
+    },
+    {
+      "name": "a name that starts with a digit",
+      "text": "{\"version\":1,\"agents\":{\"1x\":{\"harness\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-name",
+          "at": "$.agents[\"1x\"]"
+        }
+      ]
+    },
+    {
+      "name": "a name of 33 characters",
+      "text": "{\"version\":1,\"agents\":{\"axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\":{\"harness\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-name",
+          "at": "$.agents.axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ]
+    },
+    {
+      "name": "a bad name gets no other check of its entry",
+      "text": "{\"version\":1,\"agents\":{\"Bad_Name\":7}}",
+      "problems": [
+        {
+          "code": "agent-name",
+          "at": "$.agents.Bad_Name"
+        }
+      ]
+    },
+    {
+      "name": "a variant entry that is not an object",
+      "text": "{\"version\":1,\"agents\":{\"fast\":\"claude --fast\"}}",
+      "problems": [
+        {
+          "code": "agent-not-object",
+          "at": "$.agents.fast"
+        }
+      ]
+    },
+    {
+      "name": "args that are one string, not a list",
+      "text": "{\"version\":1,\"agents\":{\"claude\":{\"args\":\"--model opus\"}}}",
+      "problems": [
+        {
+          "code": "agent-args",
+          "at": "$.agents.claude.args"
+        }
+      ]
+    },
+    {
+      "name": "args with 33 words",
+      "text": "{\"version\":1,\"agents\":{\"many\":{\"harness\":\"claude\",\"args\":[\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\"]}}}",
+      "problems": [
+        {
+          "code": "agent-args",
+          "at": "$.agents.many.args"
+        }
+      ]
+    },
+    {
+      "name": "args with 32 words",
+      "text": "{\"version\":1,\"agents\":{\"many\":{\"harness\":\"claude\",\"args\":[\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\",\"-v\"]}}}",
+      "problems": []
+    },
+    {
+      "name": "an args word with a space",
+      "text": "{\"version\":1,\"agents\":{\"bad\":{\"harness\":\"claude\",\"args\":[\"--model opus\"]}}}",
+      "problems": [
+        {
+          "code": "agent-args",
+          "at": "$.agents.bad.args"
+        }
+      ]
+    },
+    {
+      "name": "an args word with a shell character",
+      "text": "{\"version\":1,\"agents\":{\"bad\":{\"harness\":\"claude\",\"args\":[\"x;rm\"]}}}",
+      "problems": [
+        {
+          "code": "agent-args",
+          "at": "$.agents.bad.args"
+        }
+      ]
+    },
+    {
+      "name": "an args word that is not a string",
+      "text": "{\"version\":1,\"agents\":{\"bad\":{\"harness\":\"claude\",\"args\":[7]}}}",
+      "problems": [
+        {
+          "code": "agent-args",
+          "at": "$.agents.bad.args"
+        }
+      ]
+    },
+    {
+      "name": "an args word KEY=value that does not start with a dash",
+      "text": "{\"version\":1,\"agents\":{\"bad\":{\"harness\":\"claude\",\"args\":[\"MODEL=opus\"]}}}",
+      "problems": [
+        {
+          "code": "agent-args",
+          "at": "$.agents.bad.args"
+        }
+      ]
+    },
+    {
+      "name": "a command with a KEY=value prefix",
+      "text": "{\"version\":1,\"agents\":{\"bad\":{\"harness\":\"claude\",\"command\":\"FOO=1 claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-command",
+          "at": "$.agents.bad.command"
+        }
+      ]
+    },
+    {
+      "name": "a command and args over 200 characters together",
+      "text": "{\"version\":1,\"agents\":{\"long\":{\"harness\":\"claude\",\"command\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"args\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "problems": [
+        {
+          "code": "agent-command",
+          "at": "$.agents.long"
+        }
+      ]
+    },
+    {
+      "name": "a harness binary and args of 201 characters",
+      "text": "{\"version\":1,\"agents\":{\"long\":{\"harness\":\"dsh\",\"args\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "problems": [
+        {
+          "code": "agent-command",
+          "at": "$.agents.long"
+        }
+      ]
+    },
+    {
+      "name": "env on a variant",
+      "text": "{\"version\":1,\"agents\":{\"fast\":{\"harness\":\"claude\",\"env\":{\"A\":\"B\"}}}}",
+      "problems": [
+        {
+          "code": "agent-env",
+          "at": "$.agents.fast.env"
+        }
+      ]
+    },
+    {
+      "name": "every entry problem, in the shared order",
+      "text": "{\"version\":2,\"agents\":{\"fast\":{\"env\":{},\"args\":\"x\",\"command\":\"a;b\"},\"ok\":{\"harness\":\"dsh\"},\"Bad Name\":{}}}",
+      "problems": [
+        {
+          "code": "version",
+          "at": "$.version"
+        },
+        {
+          "code": "agent-harness",
+          "at": "$.agents.fast.harness"
+        },
+        {
+          "code": "agent-env",
+          "at": "$.agents.fast.env"
+        },
+        {
+          "code": "agent-args",
+          "at": "$.agents.fast.args"
+        },
+        {
+          "code": "agent-command",
+          "at": "$.agents.fast.command"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents[\"Bad Name\"]"
+        }
+      ]
+    },
+    {
+      "name": "33 agents: agents-too-many, and the first 32 are still checked",
+      "text": "{\"version\":1,\"agents\":{\"v0\":{\"harness\":\"nope\"},\"v1\":{\"harness\":\"claude\"},\"v2\":{\"harness\":\"claude\"},\"v3\":{\"harness\":\"claude\"},\"v4\":{\"harness\":\"claude\"},\"v5\":{\"harness\":\"claude\"},\"v6\":{\"harness\":\"claude\"},\"v7\":{\"harness\":\"claude\"},\"v8\":{\"harness\":\"claude\"},\"v9\":{\"harness\":\"claude\"},\"v10\":{\"harness\":\"claude\"},\"v11\":{\"harness\":\"claude\"},\"v12\":{\"harness\":\"claude\"},\"v13\":{\"harness\":\"claude\"},\"v14\":{\"harness\":\"claude\"},\"v15\":{\"harness\":\"claude\"},\"v16\":{\"harness\":\"claude\"},\"v17\":{\"harness\":\"claude\"},\"v18\":{\"harness\":\"claude\"},\"v19\":{\"harness\":\"claude\"},\"v20\":{\"harness\":\"claude\"},\"v21\":{\"harness\":\"claude\"},\"v22\":{\"harness\":\"claude\"},\"v23\":{\"harness\":\"claude\"},\"v24\":{\"harness\":\"claude\"},\"v25\":{\"harness\":\"claude\"},\"v26\":{\"harness\":\"claude\"},\"v27\":{\"harness\":\"claude\"},\"v28\":{\"harness\":\"claude\"},\"v29\":{\"harness\":\"claude\"},\"v30\":{\"harness\":\"claude\"},\"v31\":{\"harness\":\"claude\"},\"v32\":{\"harness\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agents-too-many",
+          "at": "$.agents"
+        },
+        {
+          "code": "agent-harness",
+          "at": "$.agents.v0.harness"
+        }
+      ]
+    },
+    {
+      "name": "the reader stops at 20 problems",
+      "text": "{\"version\":1,\"agents\":{\"B0\":{},\"B1\":{},\"B2\":{},\"B3\":{},\"B4\":{},\"B5\":{},\"B6\":{},\"B7\":{},\"B8\":{},\"B9\":{},\"B10\":{},\"B11\":{},\"B12\":{},\"B13\":{},\"B14\":{},\"B15\":{},\"B16\":{},\"B17\":{},\"B18\":{},\"B19\":{},\"B20\":{},\"B21\":{},\"B22\":{},\"B23\":{},\"B24\":{}}}",
+      "problems": [
+        {
+          "code": "agent-name",
+          "at": "$.agents.B0"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B1"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B2"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B3"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B4"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B5"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B6"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B7"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B8"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B9"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B10"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B11"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B12"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B13"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B14"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B15"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B16"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B17"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B18"
+        },
+        {
+          "code": "agent-name",
+          "at": "$.agents.B19"
+        }
+      ]
+    }
+  ],
+  "launches": [
+    {
+      "name": "a built-in with no entry starts on the agent path",
+      "text": "{\"version\":1}",
+      "agent": "dsh",
+      "launch": {
+        "name": "dsh",
+        "harness": "dsh",
+        "command": null
+      }
+    },
+    {
+      "name": "a built-in with a command",
+      "text": "{\"version\":1,\"agents\":{\"dsh\":{\"command\":\"dsh-personal\"}}}",
+      "agent": "dsh",
+      "launch": {
+        "name": "dsh",
+        "harness": "dsh",
+        "command": "dsh-personal"
+      }
+    },
+    {
+      "name": "a built-in with args and no command runs its binary",
+      "text": "{\"version\":1,\"agents\":{\"claude\":{\"args\":[\"--model\",\"opus\"]}}}",
+      "agent": "claude",
+      "launch": {
+        "name": "claude",
+        "harness": "claude",
+        "command": "claude --model opus"
+      }
+    },
+    {
+      "name": "a built-in with a command and args",
+      "text": "{\"version\":1,\"agents\":{\"dsh\":{\"command\":\"dsh-personal .\",\"args\":[\"--fast\"]}}}",
+      "agent": "dsh",
+      "launch": {
+        "name": "dsh",
+        "harness": "dsh",
+        "command": "dsh-personal . --fast"
+      }
+    },
+    {
+      "name": "a claude variant with args",
+      "text": "{\"version\":1,\"agents\":{\"claude-opus\":{\"harness\":\"claude\",\"args\":[\"--model\",\"opus\"]}}}",
+      "agent": "claude-opus",
+      "launch": {
+        "name": "claude-opus",
+        "harness": "claude",
+        "command": "claude --model opus"
+      }
+    },
+    {
+      "name": "an antigravity variant runs agy",
+      "text": "{\"version\":1,\"agents\":{\"agy-pro\":{\"harness\":\"antigravity\",\"args\":[\"--model=pro\"]}}}",
+      "agent": "agy-pro",
+      "launch": {
+        "name": "agy-pro",
+        "harness": "antigravity",
+        "command": "agy --model=pro"
+      }
+    },
+    {
+      "name": "a dsh variant with its own command",
+      "text": "{\"version\":1,\"agents\":{\"dsh\":{\"command\":\"dsh-personal\"},\"dsh-work\":{\"harness\":\"dsh\",\"command\":\"dsh-work\"}}}",
+      "agent": "dsh-work",
+      "launch": {
+        "name": "dsh-work",
+        "harness": "dsh",
+        "command": "dsh-work"
+      }
+    },
+    {
+      "name": "a variant inherits no command of its built-in",
+      "text": "{\"version\":1,\"agents\":{\"dsh\":{\"command\":\"dsh-personal\"},\"dsh-fast\":{\"harness\":\"dsh\",\"args\":[\"--fast\"]}}}",
+      "agent": "dsh-fast",
+      "launch": {
+        "name": "dsh-fast",
+        "harness": "dsh",
+        "command": "dsh --fast"
+      }
+    },
+    {
+      "name": "a variant with no command line takes the agent path of its harness",
+      "text": "{\"version\":1,\"agents\":{\"alias\":{\"harness\":\"claude\"}}}",
+      "agent": "alias",
+      "launch": {
+        "name": "alias",
+        "harness": "claude",
+        "command": null
+      }
+    },
+    {
+      "name": "an empty args list adds nothing",
+      "text": "{\"version\":1,\"agents\":{\"quiet\":{\"harness\":\"dsh\",\"args\":[]}}}",
+      "agent": "quiet",
+      "launch": {
+        "name": "quiet",
+        "harness": "dsh",
+        "command": null
+      }
+    },
+    {
+      "name": "a name that no entry defines",
+      "text": "{\"version\":1,\"agents\":{\"claude-opus\":{\"harness\":\"claude\"}}}",
+      "agent": "claude-fable",
+      "launch": null
+    },
+    {
+      "name": "constructor with no entry is no agent",
+      "text": "{\"version\":1}",
+      "agent": "constructor",
+      "launch": null
+    },
+    {
+      "name": "a variant with no harness is no agent",
+      "text": "{\"version\":1,\"agents\":{\"fast\":{\"command\":\"claude\"}}}",
+      "agent": "fast",
+      "launch": null
+    },
+    {
+      "name": "a launch over 200 characters answers no command",
+      "text": "{\"version\":1,\"agents\":{\"claude\":{\"command\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"args\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}}",
+      "agent": "claude",
+      "launch": {
+        "name": "claude",
+        "harness": "claude",
+        "command": null
+      }
+    }
+  ]
+}

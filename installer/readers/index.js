@@ -6,11 +6,13 @@
 // with one import and one registry line, and changes no file under
 // installer/lib/.
 //
-// The registry holds both readers, "claude" and "dsh". "beast-mode tokens"
-// reports "missing" for every other installed harness, and it exits 0.
+// The registry holds three readers, "antigravity", "claude", and "dsh".
+// "beast-mode tokens" reports "missing" for every other installed harness,
+// and it exits 0.
 // "beast-mode transcript" asks every reader that holds the optional
 // transcript() member, and it skips a reader that holds none.
 
+import antigravity from './antigravity.js';
 import claude from './claude.js';
 import dsh from './dsh.js';
 
@@ -116,6 +118,7 @@ import dsh from './dsh.js';
 
 /** @type {Record<string, Reader>} */
 export const readers = {
+  antigravity,
   claude,
   dsh,
 };
