@@ -1,7 +1,9 @@
 // installer/test/conformance.test.js
 //
-// The six static assertions of implementation.md section 3.9. This suite
-// renders both harnesses with the exported main() and the command
+// The six static assertions of implementation.md section 3.9, plus a
+// seventh from opencode-support Decision 8: an adapter with commandFile()
+// renders one command file per skill, and every other adapter renders none.
+// This suite renders every harness with the exported main() and the command
 // "render <harness> --out <dir>", which skips every guard (installer-cli
 // Decision 10), so it runs safely against the real plugin source, from
 // inside the Beast Mode repo. No test here installs, and no test writes
@@ -92,16 +94,20 @@ function renderedSkillNames(id) {
 }
 
 /**
- * The folder that holds the rendered agents of one harness. The Claude
- * adapter renders an agent to "<harnessRoot>/agents/<name>.md". Every other
- * adapter (dsh, antigravity) renders it as a flat file next to the skill
- * folders, at "<harnessRoot>/skills/<name>.md".
+ * The folder, under the harness root, that holds the rendered agents of one
+ * harness. It comes from the adapter's own destination() for an agent entry,
+ * so the test holds no harness id: "agents" for Claude Code and OpenCode,
+ * "skills" for dsh and Antigravity.
  *
  * @param {string} id
- * @returns {'agents' | 'skills'}
+ * @returns {string}
  */
 function agentDir(id) {
-  return id === 'claude' ? 'agents' : 'skills';
+  const adapter = adapters[id];
+  const destination = adapter.destination({ kind: 'agent', name: 'x', relPath: 'x.md', sourcePath: '' });
+  assert.ok(destination, `the ${id} adapter must map an agent entry to a destination`);
+  const rel = path.posix.relative(adapter.harnessRoot, destination);
+  return path.posix.dirname(rel);
 }
 
 /**
@@ -154,13 +160,18 @@ test('the agent name set of every render equals the 2 files under templates/agen
   }
 });
 
-test('every render keeps feature-orchestrator fixed at model opus and effort xhigh', () => {
+test('every render keeps feature-orchestrator at model opus and effort xhigh, or drops both keys', () => {
   for (const id of HARNESS_IDS) {
     const file = path.join(renders[id], ...adapters[id].harnessRoot.split('/'), agentDir(id), 'feature-orchestrator.md');
     const parsed = split(fs.readFileSync(file, 'utf8'));
     assert.ok(parsed, `the ${id} render of feature-orchestrator must carry frontmatter`);
-    assert.equal(parsed.data.model, 'opus', `the ${id} render must keep model opus`);
-    assert.equal(parsed.data.effort, 'xhigh', `the ${id} render must keep effort xhigh`);
+    const hasModel = parsed.data.model !== undefined;
+    const hasEffort = parsed.data.effort !== undefined;
+    assert.equal(hasModel, hasEffort, `the ${id} render must keep both model and effort, or drop both`);
+    if (hasModel) {
+      assert.equal(parsed.data.model, 'opus', `the ${id} render must keep model opus`);
+      assert.equal(parsed.data.effort, 'xhigh', `the ${id} render must keep effort xhigh`);
+    }
   }
 });
 
@@ -227,7 +238,7 @@ test('parse(compose(every harness)) returns every source glossary, each still va
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 test('no file under .beast-mode/ in any render names a harness path, apart from harness.md', () => {
-  const HARNESS_PATH_RE = /\.claude\/|\.agents?\/|\.dsh\//;
+  const HARNESS_PATH_RE = /\.claude\/|\.agents?\/|\.dsh\/|\.opencode\//;
 
   for (const id of HARNESS_IDS) {
     const dir = path.join(renders[id], '.beast-mode');
@@ -236,5 +247,89 @@ test('no file under .beast-mode/ in any render names a harness path, apart from 
       const text = fs.readFileSync(path.join(dir, ...relPath.split('/')), 'utf8');
       assert.doesNotMatch(text, HARNESS_PATH_RE, `${id}/.beast-mode/${relPath} must not name a harness path`);
     }
+  }
+});
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 7. The command files
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+/**
+ * The entry of one command skill, in the shape the core passes to
+ * destination() and commandFile().
+ *
+ * @param {string} name
+ * @returns {import('../lib/source.js').Entry}
+ */
+function skillEntry(name) {
+  return { kind: 'skill', name, relPath: 'SKILL.md', sourcePath: `templates/skills/${name}/SKILL.md` };
+}
+
+/**
+ * The manifest that the render of one harness wrote under its harness root.
+ *
+ * @param {string} id
+ * @returns {{ files: { destination: string, source: string }[] }}
+ */
+function renderedManifest(id) {
+  const file = path.join(renders[id], ...adapters[id].harnessRoot.split('/'), '.beast-mode-manifest.json');
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+test('an adapter with commandFile() renders one command file per skill under its harness root, and every other adapter renders none', () => {
+  const version = JSON.parse(sourceText('.claude-plugin/plugin.json')).version;
+
+  for (const id of HARNESS_IDS) {
+    const adapter = adapters[id];
+    const rootPrefix = `${adapter.harnessRoot}/`;
+    const names = renderedSkillNames(id);
+    const manifest = renderedManifest(id);
+
+    // A manifest entry that names the SKILL.md source of a skill is the
+    // skill file itself or the command file of that skill. The destination
+    // of the skill file comes from the adapter, so the test holds no
+    // harness id.
+    const skillFiles = new Set(names.map((name) => adapter.destination(skillEntry(name))));
+    const fromSkill = manifest.files.filter((f) => /^templates\/skills\/[^/]+\/SKILL\.md$/.test(f.source));
+    const commandEntries = fromSkill.filter((f) => !skillFiles.has(f.destination));
+    assert.equal(fromSkill.length - commandEntries.length, names.length, `the ${id} manifest must hold one entry per skill file`);
+
+    if (typeof adapter.commandFile === 'function') {
+      assert.equal(commandEntries.length, names.length, `the ${id} render must hold one command file per skill`);
+      for (const name of names) {
+        const entry = skillEntry(name);
+        const expected = adapter.commandFile(entry, split(sourceText(entry.sourcePath)).data);
+        assert.ok(expected, `the ${id} adapter must map the skill ${name} to a command file`);
+        assert.ok(
+          expected.destination.startsWith(rootPrefix),
+          `the ${id} command file of ${name} must sit under ${rootPrefix}`
+        );
+        assert.deepEqual(
+          commandEntries.filter((f) => f.source === entry.sourcePath).map((f) => f.destination),
+          [expected.destination],
+          `the ${id} render must hold exactly one command file for ${name}`
+        );
+        const onDisk = fs.readFileSync(path.join(renders[id], ...expected.destination.split('/')));
+        assert.ok(onDisk.equals(Buffer.from(expected.content)), `the ${id} command file of ${name} must hold the adapter bytes`);
+      }
+    } else {
+      assert.deepEqual(commandEntries, [], `the ${id} render must hold no command file`);
+    }
+
+    // Every file under the harness root is a manifest entry, the manifest,
+    // or an extra file, so no render writes a command file any other way.
+    const onDisk = Object.keys(snapshotTree(path.join(renders[id], ...adapter.harnessRoot.split('/'))))
+      .map((rel) => `${rootPrefix}${rel}`)
+      .sort();
+    const accounted = [
+      ...manifest.files.map((f) => f.destination).filter((destination) => destination.startsWith(rootPrefix)),
+      `${rootPrefix}.beast-mode-manifest.json`,
+      ...adapter.extraFiles({ version }).map((f) => f.destination),
+    ].sort();
+    assert.deepEqual(
+      onDisk,
+      accounted,
+      `every file under ${rootPrefix} of the ${id} render must be a manifest entry, the manifest, or an extra file`
+    );
   }
 });

@@ -18,10 +18,15 @@
 // calls main() in this process, so the delete reaches the branch of a harness
 // with no reader, with no environment dependency. The delete and the restore
 // sit in one test, so no other test sees the change. The tests of
-// installer/test/reader-claude.test.js and installer/test/reader-dsh.test.js
-// cover the two readers against a fixture log tree.
+// installer/test/reader-claude.test.js, reader-dsh.test.js,
+// reader-antigravity.test.js, and reader-opencode.test.js cover the four
+// readers against a fixture tree. The test that runs "tokens" inside this
+// repository points XDG_DATA_HOME at an absent folder and deletes
+// OPENCODE_DB and OPENCODE_SESSION_ID, so no OpenCode store of the host
+// reaches it.
 
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 
 import { main } from '../bin/beast-mode.js';
@@ -106,10 +111,10 @@ function cli(args, cwd) {
 // The registry
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test('the reader registry ships the three readers, and getReader returns null for every other id', () => {
-  assert.deepEqual(Object.keys(readers), ['antigravity', 'claude', 'dsh']);
+test('the reader registry ships the four readers, and getReader returns null for every other id', () => {
+  assert.deepEqual(Object.keys(readers), ['antigravity', 'claude', 'dsh', 'opencode']);
 
-  for (const id of ['antigravity', 'claude', 'dsh']) {
+  for (const id of ['antigravity', 'claude', 'dsh', 'opencode']) {
     const reader = getReader(id);
     assert.ok(reader, `the registry holds a reader for the harness "${id}"`);
     assert.equal(typeof reader, 'object');
@@ -758,14 +763,34 @@ test('tokens --json prints one object on the output stream and nothing else', ()
 });
 
 test('tokens and tokens --json run inside this repository and exit 0', () => {
-  const plain = cli(['tokens'], PLUGIN_ROOT);
-  assert.equal(plain.status, 0);
-  assert.match(plain.out, /BEAST MODE TOKEN REPORT/);
+  // The command reads process.env. XDG_DATA_HOME points at an absent folder,
+  // and OPENCODE_DB and OPENCODE_SESSION_ID are deleted, so the OpenCode
+  // reader never reaches the store under the real ~/.local/share/opencode.
+  // The restore runs in every case.
+  const names = ['XDG_DATA_HOME', 'OPENCODE_DB', 'OPENCODE_SESSION_ID'];
+  /** @type {Record<string, string | undefined>} */
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  const scratch = createTempProjectRoot();
+  try {
+    process.env.XDG_DATA_HOME = path.join(scratch, 'xdg-data-absent');
+    delete process.env.OPENCODE_DB;
+    delete process.env.OPENCODE_SESSION_ID;
 
-  const json = cli(['tokens', '--json'], PLUGIN_ROOT);
-  assert.equal(json.status, 0);
-  const document = JSON.parse(json.out);
-  assert.equal(document.schema, 1);
-  assert.ok(Array.isArray(document.harnesses));
-  assert.ok(Array.isArray(document.sessions));
+    const plain = cli(['tokens'], PLUGIN_ROOT);
+    assert.equal(plain.status, 0);
+    assert.match(plain.out, /BEAST MODE TOKEN REPORT/);
+
+    const json = cli(['tokens', '--json'], PLUGIN_ROOT);
+    assert.equal(json.status, 0);
+    const document = JSON.parse(json.out);
+    assert.equal(document.schema, 1);
+    assert.ok(Array.isArray(document.harnesses));
+    assert.ok(Array.isArray(document.sessions));
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    removeFixture(scratch);
+  }
 });

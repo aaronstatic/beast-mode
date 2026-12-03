@@ -434,7 +434,7 @@ test('variants: implementAdvanced defaults to implement, and a raw object with n
 test('variants: the command word takes "," anywhere and "=" in a flag word only', () => {
   for (const word of ['opus', '--model=opus', '-p=1', '--tools=Read,Write', 'a,b', '~/bin/x', 'x:y@z+1']) assert.equal(isCommandWord(word), true, word);
   for (const word of ['', 'MODEL=opus', 'a=b', 'x;y', 'a b', '$HOME', '`x`', "'x'", '"x"', 7, null]) assert.equal(isCommandWord(word), false, String(word));
-  assert.deepEqual(HARNESS_BINARIES, { claude: 'claude', dsh: 'dsh', antigravity: 'agy' });
+  assert.deepEqual(HARNESS_BINARIES, { claude: 'claude', dsh: 'dsh', antigravity: 'agy', opencode: 'opencode' });
 });
 
 // ---------------------------------------------------------------------------
@@ -814,4 +814,60 @@ test('setup: the writer takes variant names, keeps agents byte for byte, and ref
   } finally {
     removeFixture(root);
   }
+});
+
+test('opencode variants: oc-fast on the opencode harness resolves its harness and launches opencode with its model flag', () => {
+  const text = JSON.stringify({
+    version: 1,
+    agents: { 'oc-fast': { harness: 'opencode', args: ['--model', 'anthropic/claude-haiku-4-5'] } },
+    orchestration: { stages: { implement: 'oc-fast' } },
+  });
+  const read = parseOrcaConfig(text);
+  assert.equal(read.state, 'valid', JSON.stringify(read));
+  assert.equal(read.orchestration.stages.implement, 'oc-fast');
+  assert.equal(harnessOf(read, 'oc-fast'), 'opencode');
+  assert.deepEqual(agentLaunch(JSON.parse(text), 'oc-fast'), {
+    name: 'oc-fast',
+    harness: 'opencode',
+    command: 'opencode --model anthropic/claude-haiku-4-5',
+  });
+});
+
+test('opencode variants: a "#variant" in args is refused with agent-args (the word rule of Decision 17)', () => {
+  const text = JSON.stringify({ version: 1, agents: { 'oc-high': { harness: 'opencode', args: ['--model', 'anthropic/claude-sonnet-4-5#high'] } } });
+  assert.deepEqual(parseOrcaConfig(text), { state: 'invalid', problems: [{ code: 'agent-args', at: '$.agents.oc-high.args' }] });
+});
+
+test('opencode variants: an agents.opencode entry on another harness is refused with agent-harness (a built-in id keeps its own harness)', () => {
+  const text = JSON.stringify({ version: 1, agents: { opencode: { harness: 'claude' } } });
+  const read = parseOrcaConfig(text);
+  assert.equal(read.state, 'invalid', JSON.stringify(read));
+  assert.equal(read.problems[0].code, 'agent-harness');
+});
+
+test('opencode variants: an idle tab of a variant on the opencode harness gets the child wait and the mail read', () => {
+  const config = configOf({
+    version: 1,
+    agents: { 'oc-fast': { harness: 'opencode', args: ['--model', 'anthropic/claude-haiku-4-5'] } },
+    orchestration: { stages: { implement: 'oc-fast' } },
+  });
+  const idle = { state: 'idle' };
+  const flags = { fresh: true, wake: null, dispatch: null, stop: false };
+  assert.equal(wantsChildFact(flags, { agent: 'oc-fast', harness: 'opencode' }, idle), true);
+  assert.equal(wantsChildFact(flags, { agent: 'oc-fast' }, idle, config), true, 'no recorded harness: the settings resolve it');
+  assert.equal(wantsChildFact({ ...flags, stop: true }, { agent: 'oc-fast', harness: 'opencode' }, idle), false);
+  assert.equal(wantsPendingMail(flags, { agent: 'oc-fast', harness: 'opencode' }, idle), true);
+
+  // An idle oc-fast tab with open work and a subagent session that still writes waits on it, under its own name.
+  const waiting = decideFeature(
+    facts({
+      config,
+      harnesses: ['claude', 'dsh', 'antigravity', 'opencode'],
+      flags: { fresh: true },
+      orcaStatus: { running: true, detail: [] },
+      record: recordWith({ agent: 'oc-fast', harness: 'opencode' }),
+      worker: { state: 'idle', detail: [], child: { active: true, detail: ['opencode: 1 subagent of the tab is busy or wrote in the last 10 minutes, the newest write 30 s ago.'] } },
+    })
+  );
+  assert.deepEqual([waiting.action, waiting.say], ['wait', childWaitSay('oc-fast')]);
 });

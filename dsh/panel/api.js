@@ -190,11 +190,12 @@ var LAUNCH_COMMANDS = [
   { command: "proceed", scope: "feature", family: "implement", agent: "dsh", buttonPlace: "Feature view" },
   { command: "fix-feature", scope: "feature", family: "implement", agent: "dsh", buttonPlace: "Feature view" }
 ];
-var AGENT_IDS = ["claude", "dsh", "antigravity"];
+var AGENT_IDS = ["claude", "dsh", "antigravity", "opencode"];
 var HARNESS_BINARIES = {
   claude: "claude",
   dsh: "dsh",
-  antigravity: "agy"
+  antigravity: "agy",
+  opencode: "opencode"
 };
 var AGENT_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 var MAX_AGENTS = 32;

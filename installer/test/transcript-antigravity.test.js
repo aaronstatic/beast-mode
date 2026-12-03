@@ -23,8 +23,11 @@
 // needs two or more top-level conversations of one workspace, which only the
 // database names, so it carries the option { skip: SQLITE_SKIP }. The CLI
 // tests set ANTIGRAVITY_APP_DATA_DIR, CLAUDE_CONFIG_DIR, DSH_HOME, and
-// BEAST_MODE_SQLITE on process.env, delete the three current-session
-// variables, and restore all seven in a finally block.
+// BEAST_MODE_SQLITE on process.env, point XDG_DATA_HOME at an absent folder
+// of the tree, delete the four current-session variables and OPENCODE_DB,
+// and restore all ten in a finally block. OpenCode keeps its store under
+// XDG_DATA_HOME, else under ~/.local/share, so the commands read no OpenCode
+// store of the host.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -596,7 +599,9 @@ test('the default export carries transcript() beside the token members', () => {
 
 /**
  * Run one function with the environment of the CLI tests, and restore every
- * variable afterwards.
+ * variable afterwards. XDG_DATA_HOME points at an absent folder of the tree,
+ * and OPENCODE_DB and OPENCODE_SESSION_ID are deleted, so no reader reads the
+ * OpenCode store of the host or picks the session of an OpenCode shell.
  *
  * @param {ReturnType<typeof createHome>} tree
  * @param {() => void} body
@@ -608,9 +613,12 @@ function withEnv(tree, body) {
     'CLAUDE_CONFIG_DIR',
     'DSH_HOME',
     'BEAST_MODE_SQLITE',
+    'XDG_DATA_HOME',
     'ANTIGRAVITY_CONVERSATION_ID',
     'CLAUDE_CODE_SESSION_ID',
     'DSH_SESSION_ID',
+    'OPENCODE_SESSION_ID',
+    'OPENCODE_DB',
   ];
   /** @type {Record<string, string | undefined>} */
   const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
@@ -619,7 +627,9 @@ function withEnv(tree, body) {
     process.env.CLAUDE_CONFIG_DIR = tree.env.CLAUDE_CONFIG_DIR;
     process.env.DSH_HOME = tree.env.DSH_HOME;
     process.env.BEAST_MODE_SQLITE = 'none';
-    for (const name of ['ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_SESSION_ID', 'DSH_SESSION_ID']) {
+    // No OpenCode data: the store under the real ~/.local/share/opencode never reaches a command.
+    process.env.XDG_DATA_HOME = path.join(tree.root, 'xdg-data-absent');
+    for (const name of ['ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_SESSION_ID', 'DSH_SESSION_ID', 'OPENCODE_SESSION_ID', 'OPENCODE_DB']) {
       delete process.env[name];
     }
     body();

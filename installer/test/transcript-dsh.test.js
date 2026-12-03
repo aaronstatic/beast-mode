@@ -18,10 +18,14 @@
 // HOME to the temp tree, and the object holds DSH_SESSION_ID only when the
 // test sets it. dsh exports DSH_SESSION_ID to each tool shell, so a run
 // inside a dsh shell gives the same result as a run in any other shell. No
-// test reads the real home directory. The CLI test sets DSH_HOME and
-// CLAUDE_CONFIG_DIR on process.env, deletes DSH_SESSION_ID,
-// CLAUDE_CODE_SESSION_ID, and BEAST_MODE_ZSTD, and restores all five in a
-// finally block.
+// test reads the real home directory. The CLI test asks every reader of the
+// registry with process.env. It sets DSH_HOME and CLAUDE_CONFIG_DIR on
+// process.env, points ANTIGRAVITY_APP_DATA_DIR and XDG_DATA_HOME at absent
+// folders of the tree, deletes DSH_SESSION_ID, CLAUDE_CODE_SESSION_ID,
+// ANTIGRAVITY_CONVERSATION_ID, OPENCODE_SESSION_ID, BEAST_MODE_ZSTD, and
+// OPENCODE_DB, and restores all ten in a finally block. OpenCode keeps its
+// store under XDG_DATA_HOME, else under ~/.local/share, so the command reads
+// no OpenCode store of the host.
 
 import assert from 'node:assert/strict';
 import cp from 'node:child_process';
@@ -1225,7 +1229,7 @@ test('beast-mode transcript reads a dsh session the same way as a Claude Code se
   skip: DECODE_SKIP,
 }, () => {
   const tree = createTree();
-  const names = ['DSH_HOME', 'CLAUDE_CONFIG_DIR', 'DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD', 'ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_CONVERSATION_ID'];
+  const names = ['DSH_HOME', 'CLAUDE_CONFIG_DIR', 'DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD', 'ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_CONVERSATION_ID', 'XDG_DATA_HOME', 'OPENCODE_DB', 'OPENCODE_SESSION_ID'];
   /** @type {Record<string, string | undefined>} */
   const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   try {
@@ -1247,7 +1251,9 @@ test('beast-mode transcript reads a dsh session the same way as a Claude Code se
     process.env.DSH_HOME = tree.dshHome;
     process.env.CLAUDE_CONFIG_DIR = path.join(tree.root, 'claude');
     process.env.ANTIGRAVITY_APP_DATA_DIR = path.join(tree.root, 'antigravity-absent');
-    for (const name of ['DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD', 'ANTIGRAVITY_CONVERSATION_ID']) {
+    // No OpenCode data: the store under the real ~/.local/share/opencode never reaches the command.
+    process.env.XDG_DATA_HOME = path.join(tree.root, 'xdg-data-absent');
+    for (const name of ['DSH_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'BEAST_MODE_ZSTD', 'ANTIGRAVITY_CONVERSATION_ID', 'OPENCODE_DB', 'OPENCODE_SESSION_ID']) {
       delete process.env[name];
     }
 

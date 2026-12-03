@@ -89,7 +89,8 @@ function byKind(actions, kind) {
 
 /**
  * Build the manifest file list from the applied plan. Only source-backed
- * kinds (skill, agent, dev-doc, format) get a manifest entry. ".gitignore",
+ * kinds (skill, command, agent, dev-doc, format) get a manifest entry. A
+ * command file names the source path of its skill. ".gitignore",
  * the synthesized extra files (for example the version marker), and the
  * shared harness glossary all carry no entry: an upgrade always overwrites
  * an extra file, and the core composes the shared glossary from the whole
@@ -186,6 +187,16 @@ function applyInstall(plan, { projectRoot, pluginRoot, adapter, source, reporter
   writeGroup(projectRoot, byKind(plan.actions, 'skill'), reporter, { folderPerSkill: true });
   reporter.ok(`Installed ${plan.summary.skillsWritten} command skills`);
 
+  // The command group and its summary line print only when the plan holds a
+  // command item, so the output of an adapter with no commandFile() stays
+  // byte for byte.
+  const commandActions = byKind(plan.actions, 'command');
+  if (commandActions.length > 0) {
+    reporter.section('⌨️ Installing command files...');
+    writeGroup(projectRoot, commandActions, reporter);
+    reporter.ok(`Installed ${plan.summary.commandsWritten} command files`);
+  }
+
   reporter.section('🤖 Installing agent templates...');
   writeGroup(projectRoot, byKind(plan.actions, 'agent'), reporter);
   const { agentsWritten } = plan.summary;
@@ -236,6 +247,11 @@ function applyInstall(plan, { projectRoot, pluginRoot, adapter, source, reporter
   reporter.section('✅ TEMPLATES INSTALLED!');
   reporter.line('Installed:');
   reporter.line(`  ✓ ${plan.summary.skillsWritten} command skills (${adapter.harnessRoot}/skills/)`);
+  // The command file directory comes from the adapter, so read it from the plan.
+  if (commandActions.length > 0) {
+    const commandDir = `${path.posix.dirname(commandActions[0].destination)}/`;
+    reporter.line(`  ✓ ${plan.summary.commandsWritten} command files (${commandDir})`);
+  }
   // The agent destination differs by harness, so read it from the plan.
   const agentAction = plan.actions.find((item) => item.kind === 'agent');
   const agentDir = agentAction

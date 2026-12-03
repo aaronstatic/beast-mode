@@ -47,6 +47,21 @@
       "problems": []
     },
     {
+      "name": "a variant with an installer-only surface chat",
+      "text": "{\"version\":1,\"agents\":{\"dsh-chat\":{\"harness\":\"dsh\",\"surface\":\"chat\"}}}",
+      "problems": []
+    },
+    {
+      "name": "a claude variant with an installer-only model and effort",
+      "text": "{\"version\":1,\"agents\":{\"claude-opus\":{\"harness\":\"claude\",\"model\":\"opus\",\"effort\":\"high\"}}}",
+      "problems": []
+    },
+    {
+      "name": "a built-in with an installer-only surface terminal",
+      "text": "{\"version\":1,\"agents\":{\"dsh\":{\"surface\":\"terminal\"}}}",
+      "problems": []
+    },
+    {
       "name": "a built-in that names another harness",
       "text": "{\"version\":1,\"agents\":{\"dsh\":{\"harness\":\"claude\"}}}",
       "problems": [
@@ -208,6 +223,36 @@
         {
           "code": "agent-args",
           "at": "$.agents.bad.args"
+        }
+      ]
+    },
+    {
+      "name": "a built-in opencode with a project command",
+      "text": "{\"version\":1,\"agents\":{\"opencode\":{\"command\":\"opencode-personal\"}}}",
+      "problems": []
+    },
+    {
+      "name": "a built-in opencode that names another harness",
+      "text": "{\"version\":1,\"agents\":{\"opencode\":{\"harness\":\"claude\"}}}",
+      "problems": [
+        {
+          "code": "agent-harness",
+          "at": "$.agents.opencode.harness"
+        }
+      ]
+    },
+    {
+      "name": "a variant on the opencode harness with args",
+      "text": "{\"version\":1,\"agents\":{\"oc-fast\":{\"harness\":\"opencode\",\"args\":[\"--model\",\"anthropic/claude-haiku-4-5\"]}}}",
+      "problems": []
+    },
+    {
+      "name": "an opencode args word with a provider/model#variant suffix (the # is no command word)",
+      "text": "{\"version\":1,\"agents\":{\"oc-high\":{\"harness\":\"opencode\",\"args\":[\"--model\",\"anthropic/claude-opus-4-5#high\"]}}}",
+      "problems": [
+        {
+          "code": "agent-args",
+          "at": "$.agents.oc-high.args"
         }
       ]
     },
@@ -390,6 +435,26 @@
       "launch": {
         "name": "dsh",
         "harness": "dsh",
+        "command": null
+      }
+    },
+    {
+      "name": "a variant with a harness and a surface only starts with no command",
+      "text": "{\"version\":1,\"agents\":{\"dsh-chat\":{\"harness\":\"dsh\",\"surface\":\"chat\"}}}",
+      "agent": "dsh-chat",
+      "launch": {
+        "name": "dsh-chat",
+        "harness": "dsh",
+        "command": null
+      }
+    },
+    {
+      "name": "a variant with a model and an effort starts with no command",
+      "text": "{\"version\":1,\"agents\":{\"claude-opus\":{\"harness\":\"claude\",\"model\":\"opus\",\"effort\":\"high\"}}}",
+      "agent": "claude-opus",
+      "launch": {
+        "name": "claude-opus",
+        "harness": "claude",
         "command": null
       }
     },

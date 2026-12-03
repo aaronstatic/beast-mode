@@ -26,11 +26,14 @@ import {
   ORCA_JSON_MAX_BYTES,
   ORCA_JSON_REL,
   agentLaunch,
+  agentPrefs,
   parseOrcaConfig,
   readOrcaConfig,
   writeFileAtomic,
 } from './read.js';
 import { call, orcaCalls } from './exec.js';
+import { readOrcaSettings, surfaceFor } from './app-settings.js';
+import { acpBundleOf, chatDshHomes } from './dsh.js';
 
 /** The `.beast-mode` folder, relative to the project root. */
 const BEAST_MODE_DIR = '.beast-mode';
@@ -179,29 +182,157 @@ export function readConfigFacts(projectRoot) {
 /**
  * The binary of an agent id whose binary takes another name. Orca launches
  * the Antigravity CLI as `agy` (its `detectCmd`), not as `antigravity`.
- * Every other id is its own binary name (HARNESS_BINARIES of read.js holds
- * all three).
+ * Every other id is its own binary name, OpenCode included: Orca launches it
+ * as `opencode`, so it needs no entry here (HARNESS_BINARIES of read.js
+ * holds all four).
  *
  * @type {Readonly<Record<string, string>>}
  */
 export const AGENT_BINARIES = Object.freeze({ antigravity: 'agy' });
 
 /**
+ * The binary that Orca itself starts for an agent on the agent path (no
+ * `command` and no `args`), where it differs from the binary of the harness.
+ * Orca starts a dsh terminal tab as `dsh-tui` (its agent catalog), while the
+ * official DeepSeek install gives only `dsh`, which ships no terminal app
+ * (its shipped profiles are web, headless, sdk, sdk-minimal, and acp; `dsh
+ * tui` boots a profile named `tui` only when the user made one). Orca #55332
+ * counts a host with only `dsh` as one with dsh, for
+ * its chat, so the PATH check of `/orca-setup` must look for `dsh-tui`.
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+export const AGENT_PATH_BINARIES = Object.freeze({ dsh: 'dsh-tui' });
+
+/** The npm package of the `dsh-tui` launcher that Orca starts. */
+export const DSH_TUI_PACKAGE = '@deepseek-harness-tui/dsh-tui';
+
+/**
  * The binary that the PATH check of `/orca-setup` looks for: the first word
  * of the launch command of the agent (the `command` of its entry, else the
- * binary of its harness, then its `args`), else the binary of its harness.
- * A built-in id and a variant of `agents` both answer.
+ * binary of its harness, then its `args`). An agent with no launch command
+ * starts on the agent path, where Orca starts the binary of
+ * AGENT_PATH_BINARIES (`dsh-tui` for dsh), else the binary of its harness.
+ * A built-in id and a variant of `agents` both answer. An agent with no
+ * launch command whose `surface` is `chat` (chat-tabs P3) runs the binary of
+ * its harness, because Orca opens a chat with that binary (`dsh`, not
+ * `dsh-tui`). Any other surface keeps the rule above.
  *
  * @param {Record<string, any>} agents The `agents` object of the file.
  * @param {string} name An agent name: a built-in id or a variant.
+ * @param {'chat' | 'terminal' | 'unknown'} [surface] The surface of the agent, from surfaceFor(). Default: `unknown`.
  * @returns {string}
  */
-export function agentCommand(agents, name) {
+export function agentCommand(agents, name, surface = 'unknown') {
   const launch = agentLaunch({ agents }, name);
   const word = typeof launch?.command === 'string' ? launch.command.split(' ')[0] : '';
   if (word.length > 0) return word;
   const harness = launch?.harness ?? name;
-  return HARNESS_BINARIES[/** @type {keyof typeof HARNESS_BINARIES} */ (harness)] ?? harness;
+  const own = HARNESS_BINARIES[/** @type {keyof typeof HARNESS_BINARIES} */ (harness)] ?? harness;
+  if (surface === 'chat') return own;
+  return AGENT_PATH_BINARIES[harness] ?? own;
+}
+
+/**
+ * The surface facts of one agent (chat-tabs P3, Decision 9). A launch
+ * command gives a terminal tab (`surfaceFrom: command`, `chat: false`). An
+ * agent with no launch command and a `surface` of `chat` or `terminal` in
+ * its `agents` entry gets that surface (`surfaceFrom: orca.json`, chat-tabs
+ * Decision 10). Any other agent with no launch command starts on the agent
+ * path, where the Orca setting names the surface. Either way it can run as
+ * a chat (`chat: true`). A settings read that did not read gives `unknown`.
+ *
+ * @param {Record<string, any>} agents The `agents` object of the file.
+ * @param {string} name An agent name.
+ * @param {import('./app-settings.js').OrcaSettings} settings
+ * @returns {{ surface: 'chat' | 'terminal' | 'unknown', surfaceFrom: 'command' | 'orca.json' | 'orca-setting' | 'unknown', chat: boolean }}
+ */
+function surfaceFacts(agents, name, settings) {
+  const launch = agentLaunch({ agents }, name);
+  if (launch !== null && launch.command !== null) return { surface: 'terminal', surfaceFrom: 'command', chat: false };
+  const forced = agentPrefs({ agents }, name)?.surface;
+  if (forced === 'chat' || forced === 'terminal') return { surface: forced, surfaceFrom: 'orca.json', chat: true };
+  const surface = surfaceFor(settings, launch?.harness ?? name);
+  return { surface, surfaceFrom: surface === 'unknown' ? 'unknown' : 'orca-setting', chat: true };
+}
+
+/**
+ * The `model` and `effort` of one agent (chat-tabs Decision 12), null when
+ * the entry holds none or a value that the schema refuses.
+ *
+ * @param {Record<string, any>} agents The `agents` object of the file.
+ * @param {string} name An agent name.
+ * @returns {{ model: string | null, effort: string | null }}
+ */
+function modelFacts(agents, name) {
+  const prefs = agentPrefs({ agents }, name);
+  return { model: prefs?.model ?? null, effort: prefs?.effort ?? null };
+}
+
+/**
+ * The hint of a dsh agent on the agent path whose `dsh-tui` is not on PATH
+ * while the official `dsh` is: install the launcher, or name a terminal
+ * launcher of the user as the command of the agent. Null in
+ * every other case. It also names the chat route: set dsh to Chat in Orca
+ * (it needs only dsh) and add the Beast Mode bundle to the `acp` profile.
+ *
+ * @param {string} harness
+ * @param {string} command The binary of agentCommand().
+ * @param {string | null} found
+ * @param {Record<string, string | undefined>} env
+ * @param {string} platform
+ * @returns {string | null}
+ */
+function dshOfficialHint(harness, command, found, env, platform) {
+  if (harness !== 'dsh' || command !== AGENT_PATH_BINARIES.dsh || found !== null) return null;
+  if (findOnPath(HARNESS_BINARIES.dsh, env, platform) === null) return null;
+  return `Orca starts a dsh terminal tab as ${AGENT_PATH_BINARIES.dsh}, and only the official dsh is on PATH. The official dsh ships no terminal app. Install the launcher (npm install -g ${DSH_TUI_PACKAGE}), or set the command of this agent in .beast-mode/orca.json to a launcher of your own that starts a dsh terminal profile. Or use the chat route: set dsh to Chat in Orca (Settings > Agents), which needs only dsh, and add the Beast Mode bundle to the acp profile (${DSH_ACP_COMMAND}).`;
+}
+
+/** The command that adds the Beast Mode bundle to the `acp` profile of a dsh home (CT14). */
+const DSH_ACP_COMMAND = 'dsh plugin --profile acp add beast-mode';
+
+/**
+ * The reason sentence of each `acp` bundle state that is not `present`.
+ *
+ * @type {Record<string, (home: string) => string>}
+ */
+const ACP_REASONS = {
+  'no-profile': (home) => `The dsh home ${home} has no acp profile`,
+  'no-bundle': (home) => `The acp profile of the dsh home ${home} does not list the beast-mode bundle`,
+  unreadable: (home) => `The acp profile of the dsh home ${home} cannot be read`,
+};
+
+/**
+ * The `acp` profile facts for a dsh chat (chat-tabs P3, Decision 9): each
+ * chat home (the `DSH_HOME` of the Orca agent settings, of the environment,
+ * then `~/.dsh`; no wrapper home), its `acp` bundle state, `ready` (a home
+ * holds the bundle), and a `hint` when no home holds it and either a dsh
+ * agent's surface is `chat` or only the official `dsh` is on PATH.
+ *
+ * @param {{ env: Record<string, string | undefined>, platform: string, projectRoot: string,
+ *   settings: import('./app-settings.js').OrcaSettings, chatSurface: boolean }} opts `chatSurface`: a dsh agent's surface is `chat`.
+ * @returns {{ homes: { home: string, source: string, bundle: 'present' | 'no-profile' | 'no-bundle' | 'unreadable' }[], ready: boolean, hint?: string }}
+ */
+function dshChatFacts({ env, platform, projectRoot, settings, chatSurface }) {
+  const homes = chatDshHomes({ env, platform, cwd: projectRoot, settings }).map((entry) => ({
+    home: entry.home,
+    source: entry.source,
+    bundle: acpBundleOf(entry.home),
+  }));
+  const ready = homes.some((entry) => entry.bundle === 'present');
+  const onlyOfficial = findOnPath(HARNESS_BINARIES.dsh, env, platform) !== null && findOnPath(AGENT_PATH_BINARIES.dsh, env, platform) === null;
+  if (ready || !(chatSurface || onlyOfficial)) return { homes, ready };
+  const first = homes[0];
+  const prefix = first && first.source !== 'default' ? `DSH_HOME=${/\s/.test(first.home) ? `"${first.home}"` : first.home} ` : '';
+  const state = first
+    ? (ACP_REASONS[first.bundle] ?? ACP_REASONS.unreadable)(first.home)
+    : 'No dsh home was found (the environment names no DSH_HOME and no HOME)';
+  return {
+    homes,
+    ready,
+    hint: `A dsh chat in Orca runs the acp profile, and no dsh home holds the Beast Mode bundle there. ${state}, so a dsh chat tab has no Beast Mode skill. Add the bundle with: ${prefix}${DSH_ACP_COMMAND}`,
+  };
 }
 
 /**
@@ -484,12 +615,26 @@ export function detect(ctx) {
     projectSkills.push(...found.projectSkills);
     editedAutoruns.push(...found.editedAutoruns);
   }
+  const settings = readOrcaSettings({ env: ctx.env, platform });
   const harnesses = resolved.map((harness) => {
-    const command = agentCommand(config.agents, harness.id);
+    const facts = surfaceFacts(config.agents, harness.id, settings);
+    const command = agentCommand(config.agents, harness.id, facts.surface);
     const found = findOnPath(command, ctx.env, platform);
-    return { id: harness.id, command, onPath: found !== null, path: found, usable: found !== null };
+    const hint = dshOfficialHint(harness.id, command, found, ctx.env, platform);
+    return { id: harness.id, command, onPath: found !== null, path: found, usable: found !== null, ...facts, ...modelFacts(config.agents, harness.id), ...(hint ? { hint } : {}) };
   });
-  const variants = variantFacts(config.agents, new Set(harnesses.map((harness) => harness.id)), ctx.env, platform);
+  const variants = variantFacts(config.agents, new Set(harnesses.map((harness) => harness.id)), ctx.env, platform, settings);
+  const dshChat = harnesses.some((harness) => harness.id === 'dsh')
+    ? dshChatFacts({
+        env: ctx.env,
+        platform,
+        projectRoot: ctx.projectRoot,
+        settings,
+        chatSurface:
+          harnesses.some((harness) => harness.id === 'dsh' && harness.surface === 'chat') ||
+          variants.some((variant) => variant.harness === 'dsh' && variant.surface === 'chat'),
+      })
+    : null;
   // The built-in ids first, then each usable variant in the order of the file.
   const usable = [
     ...harnesses.filter((harness) => harness.usable).map((harness) => harness.id),
@@ -501,8 +646,16 @@ export function detect(ctx) {
 
   return {
     orca,
+    orcaSettings: {
+      state: settings.state,
+      file: settings.file,
+      defaultSurface: settings.defaultSurface,
+      chatProviders: settings.chatProviders,
+      detail: settings.detail,
+    },
     harnesses,
     variants,
+    dshChat,
     usable,
     config,
     suggested,
@@ -525,18 +678,22 @@ export function detect(ctx) {
  * @param {Set<string>} installed The installed harness ids.
  * @param {Record<string, string | undefined>} env
  * @param {string} platform
- * @returns {{ name: string, harness: string, launch: string | null, command: string, installed: boolean, onPath: boolean, path: string | null, usable: boolean }[]}
+ * @param {import('./app-settings.js').OrcaSettings} settings
+ * @returns {{ name: string, harness: string, launch: string | null, command: string, installed: boolean, onPath: boolean, path: string | null, usable: boolean,
+ *   surface: 'chat' | 'terminal' | 'unknown', surfaceFrom: 'command' | 'orca.json' | 'orca-setting' | 'unknown', chat: boolean, model: string | null, effort: string | null, hint?: string }[]}
  */
-function variantFacts(agents, installed, env, platform) {
+function variantFacts(agents, installed, env, platform, settings) {
   /** @type {ReturnType<typeof variantFacts>} */
   const out = [];
   for (const name of Object.keys(agents)) {
     if (AGENT_IDS.includes(name)) continue;
     const launch = agentLaunch({ agents }, name);
     if (!launch) continue;
-    const command = agentCommand(agents, name);
+    const facts = surfaceFacts(agents, name, settings);
+    const command = agentCommand(agents, name, facts.surface);
     const found = findOnPath(command, env, platform);
     const isInstalled = installed.has(launch.harness);
+    const hint = dshOfficialHint(launch.harness, command, found, env, platform);
     out.push({
       name,
       harness: launch.harness,
@@ -546,6 +703,9 @@ function variantFacts(agents, installed, env, platform) {
       onPath: found !== null,
       path: found,
       usable: isInstalled && found !== null,
+      ...facts,
+      ...modelFacts(agents, name),
+      ...(hint ? { hint } : {}),
     });
   }
   return out;

@@ -1,9 +1,9 @@
 {
-  "beastModeVersion": "6.3.0",
+  "beastModeVersion": "6.4.1",
   "webVersion": "0.0.1",
-  "built": "2026-11-29T05:56:11.523Z",
+  "built": "2026-12-03T06:13:33.899Z",
   "artifacts": {
-    "api.js": 222812,
+    "api.js": 222848,
     "spa": 1430912,
     "client.js": 14817
   }

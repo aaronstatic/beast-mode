@@ -15,6 +15,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { ORCA_SESSION_PREFIX, isChatAddress } from './read.js';
+
 /** The output cap of one child process: 1 MiB. */
 export const MAX_BUFFER = 1024 * 1024;
 
@@ -679,6 +681,31 @@ function orcaTime(value) {
   return Number.isNaN(ms) ? null : new Date(ms);
 }
 
+/** The field view of `worker-show` names a turn that its own background tasks hold open with this text. */
+export const BACKGROUND_WAIT_ACTIVITY = 'waiting on its background task';
+
+/** The field view names a working turn whose model sent nothing for a while with this text. */
+export const STALLED_ACTIVITY = 'working, but ';
+
+/**
+ * The activity word of the field view of `worker-show`. Orca writes two
+ * activities as sentences (`worker-agent-views.ts`, knownActivity()): a
+ * turn that its own background tasks hold open reads `waiting on its
+ * background task ...` (Orca #47081; a dsh lead with a running subagent
+ * since Orca #55332), and a stalled turn reads `working, but ...` (Orca
+ * #52731). The first gives `background`, the second `working`. Any other
+ * text stays as it is.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function activityWord(value) {
+  if (typeof value !== 'string') return '';
+  if (value.startsWith(BACKGROUND_WAIT_ACTIVITY)) return 'background';
+  if (value.startsWith(STALLED_ACTIVITY)) return 'working';
+  return value;
+}
+
 /**
  * Normalize a `worker-show` answer to one state of fact O3. The default
  * `--json` view names the worker state as `result.state`, with
@@ -724,6 +751,7 @@ export function normalizeWorker(answer) {
     const state = result.state;
     const liveness = typeof result.liveness === 'string' ? result.liveness : '';
     const activity = typeof result.activity === 'string' ? result.activity : '';
+    const word = activityWord(activity);
     const terminal = typeof result.terminal === 'string' && result.terminal.length > 0 ? result.terminal : null;
     const parts = [`worker ${state}`];
     if (typeof result.stage === 'string') parts.push(`stage ${result.stage}`);
@@ -748,9 +776,10 @@ export function normalizeWorker(answer) {
       case 'ready':
         if (liveness.startsWith('exited')) return { state: 'gone', detail, terminal };
         if (liveness.startsWith('live')) {
-          // A tab that waits on a person is busy: the run waits, and no send reaches the tab.
-          if (activity === 'working' || waitsOnPerson(result)) return { state: 'busy', detail, terminal };
-          if (activity === 'idle' || activity === 'waiting' || activity === 'blocked') return { state: 'idle', detail, terminal };
+          // A tab that waits on a person is busy: the run waits, and no send reaches the tab. A turn that
+          // its own background tasks hold open is busy too: Orca wakes the coordinator when it ends.
+          if (word === 'working' || word === 'background' || waitsOnPerson(result)) return { state: 'busy', detail, terminal };
+          if (word === 'idle' || word === 'waiting' || word === 'blocked') return { state: 'idle', detail, terminal };
         }
         return { state: 'unknown', detail, terminal };
       default:
@@ -791,7 +820,7 @@ export function turnQuietMs(answer, now) {
     if (liveness.source !== 'agent_status' || typeof liveness.observedAt !== 'number') return null;
     return Math.max(0, now.getTime() - liveness.observedAt);
   }
-  if (result.state !== 'ready' || result.activity !== 'working') return null;
+  if (result.state !== 'ready' || activityWord(result.activity) !== 'working') return null;
   if (typeof result.liveness !== 'string' || !result.liveness.startsWith('live')) return null;
   if (typeof result.lastActivity !== 'string') return null;
   const text = result.lastActivity.trim().toLowerCase();
@@ -825,7 +854,9 @@ export const PRE_TURN_STATES = ['starting', 'ready', 'start_unknown'];
  * Whether the turn of a new tab started, from one `worker-show --json`
  * answer: the field view, with `state`, `stage`, `liveness`, `activity`,
  * and `waitingOnHuman` (fact S1). The signal of a started turn is an
- * `activity` of TURN_ACTIVITIES, or a worker that a report settled (`state`
+ * `activity` of TURN_ACTIVITIES (read through activityWord(), so a stalled
+ * turn counts), a turn held open for background tasks, or a worker that a
+ * report settled (`state`
  * `succeeded`, or `stage` `settled`). dsh sends `idle` at SessionStart too,
  * so `idle` proves no turn. The outcomes:
  *
@@ -847,10 +878,10 @@ export function turnStartOf(answer) {
   if (!result || typeof result.state !== 'string') {
     return { turn: 'unread', detail: result ? ['worker-show named no worker state.'] : worker.detail, terminal: null };
   }
-  const activity = typeof result.activity === 'string' ? result.activity : '';
+  const activity = activityWord(result.activity);
   const liveness = typeof result.liveness === 'string' ? result.liveness : '';
   const seen = { detail: worker.detail, terminal: worker.terminal };
-  if (TURN_ACTIVITIES.includes(activity) || result.state === 'succeeded' || result.stage === 'settled') return { turn: 'started', ...seen };
+  if (TURN_ACTIVITIES.includes(activity) || activity === 'background' || result.state === 'succeeded' || result.stage === 'settled') return { turn: 'started', ...seen };
   if (waitsOnPerson(result)) return { turn: 'person', ...seen };
   if (PRE_TURN_STATES.includes(result.state) && !liveness.startsWith('exited')) return { turn: 'pre-turn', ...seen };
   return { turn: 'stopped', ...seen };
@@ -940,6 +971,23 @@ function placementArgs(placement) {
  */
 function titleArgs(title) {
   return typeof title === 'string' && title.length > 0 ? ['--task-title', title] : [];
+}
+
+/**
+ * The `--model` and `--effort` arguments of a start on the agent path or a
+ * launch (chat-tabs Decision 12): each value is one argument, exactly as
+ * written. No model gives no argument, and an effort with no model gives none
+ * (Orca refuses `--effort` without `--model`). A `--terminal` start, a retry,
+ * and `terminal create` never call this: Orca refuses the flags with
+ * `--terminal`, and a retry carries the Task values over.
+ *
+ * @param {string | null | undefined} model
+ * @param {string | null | undefined} effort
+ * @returns {string[]}
+ */
+function modelArgs(model, effort) {
+  if (typeof model !== 'string' || model.length === 0) return [];
+  return typeof effort === 'string' && effort.length > 0 ? ['--model', model, '--effort', effort] : ['--model', model];
 }
 
 /**
@@ -1044,9 +1092,11 @@ export const orcaCalls = {
    * `title` is the Task title, and Orca shows it as the tab title (fix 5).
    * A retry names no title: the Task keeps it.
    *
-   * @param {{ specFile: string, agent: string, placement?: Placement, title?: string }} opts @returns {Call}
+   * `model` and `effort` (chat-tabs Decision 12) follow `--agent`, only on this first start.
+   *
+   * @param {{ specFile: string, agent: string, placement?: Placement, title?: string, model?: string | null, effort?: string | null }} opts @returns {Call}
    */
-  workerStart: ({ specFile, agent, placement, title }) =>
+  workerStart: ({ specFile, agent, placement, title, model, effort }) =>
     orcaChange(
       [
         'orchestration',
@@ -1057,6 +1107,7 @@ export const orcaCalls = {
         ...placementArgs(placement),
         '--agent',
         agent,
+        ...modelArgs(model, effort),
         '--timeout-ms',
         WORKER_START_WAIT_MS,
         '--json',
@@ -1137,6 +1188,13 @@ export const orcaCalls = {
    */
   terminalRename: ({ terminal, title }) => orcaChange(['terminal', 'rename', '--terminal', terminal, '--title', title, '--json']),
   /**
+   * Title the chat of the coordinator (chat-tabs). No `--session`: the CLI names the current chat
+   * (`cli/agents/chat.ts`). The title stays one argument. A state change: it never retries by itself.
+   *
+   * @param {{ title: string }} opts @returns {Call}
+   */
+  chatRename: ({ title }) => orcaChange(['chat', 'rename', '--name', title, '--json']),
+  /**
    * Close the terminal that our own command-path start opened (fix 3). Orca
    * does not own that terminal, so `worker-release` answers `retained` and
    * leaves the tab. One pane with no `--tab`: the tab of `terminal create`
@@ -1166,6 +1224,20 @@ export const orcaCalls = {
       ['orchestration', 'worker-start', '--task', taskId, '--retry-of', retryOf, '--terminal', terminal, '--worktree', selector, '--json'],
       WORKER_START_TIMEOUT_MS
     ),
+
+  // The launch path of a forced surface (chat-tabs Decision 10): only `agent launch` takes `--surface`, so
+  // it opens the tab, and `workerAttach` or `workerAttachRetry` gives the Task to the address it names.
+
+  /**
+   * Open the tab of a harness as a chat or a terminal, with the agent command of Orca. The answer names
+   * the tab (launchOutcomeOf()). A state change with the time limit of a start: it never runs again by
+   * itself, and a lost answer leaves its outcome unknown.
+   *
+   * `model` and `effort` (chat-tabs Decision 12) follow `--agent`.
+   *
+   * @param {{ agent: string, selector: string, surface: 'chat' | 'terminal', model?: string | null, effort?: string | null }} opts `agent`: a built-in id. @returns {Call}
+   */
+  agentLaunchTab: ({ agent, selector, surface, model, effort }) => orcaChange(['agent', 'launch', '--agent', agent, ...modelArgs(model, effort), '--worktree', selector, '--surface', surface, '--json'], WORKER_START_TIMEOUT_MS),
   /**
    * The workspace of a new lane with a project command, made before its
    * terminal (Notes 8): a child of the main workspace, from the epic branch.
@@ -1196,6 +1268,43 @@ export function terminalHandleOf(result) {
   if (!isPlainObject(result) || !isPlainObject(result.terminal)) return null;
   const handle = result.terminal.handle;
   return typeof handle === 'string' && handle.length > 0 ? handle : null;
+}
+
+/** The `sessionId` of a chat that `agent launch` opened: a bare id, with no prefix (chat-tabs CT9). */
+const LAUNCH_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
+
+/**
+ * The tab of an `agent launch --json` answer (chat-tabs Decision 10, CT9,
+ * CT11). `outcome.kind: structured` with a bare `sessionId` is a chat, and
+ * its address is `orca_session_id:<sessionId>`, the form that
+ * `worker-start --terminal` adopts (`agent-launch-intent.ts`). `outcome.kind:
+ * terminal` with a handle is a terminal, and its address is the handle. Any
+ * other answer names no tab: null. `fellBack` names the `receipt.detail`
+ * when Orca opened another surface than the one it preferred: both
+ * `receipt.mode` and `receipt.preferred` are text, and they differ. A
+ * receipt with no detail gets a sentence of the two values. Pure.
+ *
+ * @param {unknown} result The `result` object of the answer.
+ * @returns {{ kind: 'chat' | 'terminal', address: string, fellBack?: string } | null}
+ */
+export function launchOutcomeOf(result) {
+  if (!isPlainObject(result) || !isPlainObject(result.outcome)) return null;
+  const { kind, sessionId, handle } = result.outcome;
+  /** @type {{ kind: 'chat' | 'terminal', address: string } | null} */
+  let outcome = null;
+  if (kind === 'structured' && typeof sessionId === 'string' && LAUNCH_SESSION_ID.test(sessionId)) {
+    outcome = { kind: 'chat', address: `${ORCA_SESSION_PREFIX}${sessionId}` };
+  } else if (kind === 'terminal' && typeof handle === 'string' && handle.length > 0 && !isChatAddress(handle)) {
+    outcome = { kind: 'terminal', address: handle };
+  }
+  if (!outcome) return null;
+  const receipt = isPlainObject(result.receipt) ? result.receipt : null;
+  if (!receipt || typeof receipt.mode !== 'string' || typeof receipt.preferred !== 'string' || receipt.mode === receipt.preferred) {
+    return outcome;
+  }
+  const said = typeof receipt.detail === 'string' ? receipt.detail.replace(/\s+/g, ' ').trim() : '';
+  const text = said || `Orca opened a ${receipt.mode} tab in place of a ${receipt.preferred} tab.`;
+  return { ...outcome, fellBack: text.length > MAX_LINE_LENGTH ? `${text.slice(0, MAX_LINE_LENGTH)}...` : text };
 }
 
 /**

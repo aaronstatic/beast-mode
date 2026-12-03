@@ -17,7 +17,7 @@ Three commands make up the feature:
 ## What you need
 
 1. **The Orca CLI.** The `orca` command must be on `PATH`, or `ORCA_CLI_COMMAND` must name it. The Orca app must run, because the tabs live in it.
-2. **A coordinator in an Orca agent tab.** Start `/orca-feature` or `/orca-epic` in an agent tab of Orca. Orca wakes that tab when a worker tab reports. A coordinator outside Orca gets no wake, and the run cannot go on.
+2. **A coordinator in an Orca agent tab: a terminal tab or a chat tab.** Start `/orca-feature` or `/orca-epic` in an agent tab of Orca, in a terminal tab or in a chat tab (see "Chat tabs"). Orca wakes that tab when a worker tab reports. A coordinator outside Orca gets no wake, and the run cannot go on.
 3. **Git.** The script creates one branch per run and commits on it.
 4. **Node 20 or later.** The script is part of the `beast-mode` installer CLI (`beast-mode orca`).
 5. **Beast Mode in the project, for each harness that a tab uses.** Each worker tab needs the Beast Mode files of its harness. `/orca-setup` offers only the agents that are installed and on `PATH`, and the agent variants whose harness is installed and whose binary is on `PATH`.
@@ -59,7 +59,7 @@ Commit `.beast-mode/orca.json`, so the team shares the settings.
 | Key | Value | Default | Problem code |
 |---|---|---|---|
 | `stages` | an object with only the six keys below | every default | `stages-not-object`, `stage-unknown` |
-| `stages.plan` | an agent: `"claude"`, `"dsh"`, `"antigravity"`, or a variant that `agents` defines | `"claude"` | `stage-agent` |
+| `stages.plan` | an agent: `"claude"`, `"dsh"`, `"antigravity"`, `"opencode"`, or a variant that `agents` defines | `"claude"` | `stage-agent` |
 | `stages.implement` | an agent | `"dsh"` | `stage-agent` |
 | `stages.implementAdvanced` | an agent: it builds each phase that the plan flags advanced (see "The advanced stage") | the `implement` value | `stage-agent` |
 | `stages.verify` | an agent | the `implement` value | `stage-agent` |
@@ -72,7 +72,7 @@ Commit `.beast-mode/orca.json`, so the team shares the settings.
 | `steps[i].after` | `"phase"`, `"feature"`, or `"epic"` | none | `step-after` |
 | `steps[i].command` | 1 to 200 characters, starts with `/`, one line | none | `step-command` |
 | tokens in `command` | see "Custom steps" | none | `step-token` |
-| `steps[i].agent` | an agent: `"claude"`, `"dsh"`, `"antigravity"`, or a variant that `agents` defines | none | `step-agent` |
+| `steps[i].agent` | an agent: `"claude"`, `"dsh"`, `"antigravity"`, `"opencode"`, or a variant that `agents` defines | none | `step-agent` |
 | `backstopSeconds` | a whole number of seconds, 60 to 86400: the backstop timer of every wait | `600` | `backstop-value` |
 | `statusEveryMinutes` | a whole number of minutes, 1 to 1440: the most often a quiet timer check posts a "still working" line | `30` | `status-every-value` |
 | `stepRoundCap` | a whole number of rounds, 1 to 20: the `FAIL` rounds of one step before the run asks `step-fail-cap` | `3` | `step-round-cap-value` |
@@ -86,7 +86,7 @@ Commit `.beast-mode/orca.json`, so the team shares the settings.
 
 ### Agent variants
 
-An agent is a name. The three built-in agents are `claude`, `dsh`, and `antigravity`. Any other key of `agents` is an agent variant: one of the three harnesses with its own command line. A stage and a step line take a built-in id or a variant name.
+An agent is a name. The four built-in agents are `claude`, `dsh`, `antigravity`, and `opencode`. Any other key of `agents` is an agent variant: one of the four harnesses with its own command line. A stage and a step line take a built-in id or a variant name.
 
 ```json
 {
@@ -105,23 +105,48 @@ An agent is a name. The three built-in agents are `claude`, `dsh`, and `antigrav
 
 The standard phases run on dsh. A phase that the plan flags for an advanced dev agent runs in claude with opus. The review and the step run in claude with fable.
 
+An OpenCode variant sets the model of its tab:
+
+```json
+{
+  "agents": {
+    "opencode-sonnet": { "harness": "opencode", "args": ["--model", "<provider>/<model>"] }
+  }
+}
+```
+
+The tab opens on that model. Its subagents take the `model` line of their agent file, else the tab model. The bare `opencode` TUI has no `--model` flag, so this form relies on the launch rewrite of Orca, which moves a root `--model` into an `OPENCODE_CONFIG_CONTENT` overlay for a verified OpenCode version. Open fact: a variant tab may not reach that rewrite, and no live run has measured it yet.
+
+A `#<variant>` suffix, as in `<provider>/<model>#<variant>`, fails the word rule of `args` (`agent-args`), so a project script in `command` carries it. The script sets the model of the primary agent in `OPENCODE_CONFIG_CONTENT` and starts `opencode`:
+
+```sh
+#!/bin/sh
+export OPENCODE_CONFIG_CONTENT='{"agent":{"build":{"model":"<provider>/<model>#<variant>"}}}'
+exec opencode "$@"
+```
+
+With `"opencode-high": { "harness": "opencode", "command": "./scripts/opencode-high" }`, this route needs no rewrite by Orca, and it is the reliable one until a live run proves the `args` form.
+
 | Part of `agents` | Rule | Problem code |
 |---|---|---|
 | `agents` | an object of at most 32 entries | `agents-not-object`, `agents-too-many` |
 | a key | an agent name: a lowercase letter, then up to 31 lowercase letters, digits, and dashes | `agent-name` |
 | an entry | an object | `agent-not-object` |
-| `harness` | a variant: `"claude"`, `"dsh"`, or `"antigravity"`, required. A built-in agent: optional, and equal to its key | `agent-harness` |
+| `harness` | a variant: `"claude"`, `"dsh"`, `"antigravity"`, or `"opencode"`, required. A built-in agent: optional, and equal to its key | `agent-harness` |
 | `command` | optional. 1 to 200 characters, words split by one space, each word out of `[A-Za-z0-9._/~:@+,-]`, and `=` only in a word that starts with `-` | `agent-command` |
 | `args` | optional. A list of at most 32 words, each by the word rule of `command` | `agent-args` |
 | `env` | refused | `agent-env` |
+| `surface` | optional. `"orca"` (follow the Orca setting, the default), `"chat"`, or `"terminal"` (see "Chat tabs") | `agent-surface`: another value, or `"chat"` with a command line (`command`, or an `args` word) |
+| `model` | optional. 1 to 128 characters of `[A-Za-z0-9._/:@+-]`, the first a letter or a digit | `agent-model`: another shape, the `dsh` harness, or a command line |
+| `effort` | optional. 1 to 32 characters of `[a-z0-9-]`, the first a letter | `agent-effort`: another shape, or no `model` (`--effort requires --model`) |
 
-- The launch command of an agent is its `command`, else the binary of its harness (`claude`, `dsh`, or `agy`), then the words of `args`, joined by one space. It holds at most 200 characters, else `agent-command` names the entry.
-- An agent with no `command` and no word in `args` starts on the agent path: `worker-start --agent <harness>`. Any other agent starts on the command path with its launch command (see "Project agent commands").
+- The launch command of an agent is its `command`, else the binary of its harness (`claude`, `dsh`, `agy`, or `opencode`), then the words of `args`, joined by one space. It holds at most 200 characters, else `agent-command` names the entry.
+- An agent with no `command` and no word in `args` starts on the agent path: `worker-start --agent <harness>`, or on the launch path when its `surface` is `chat` or `terminal` (see "Chat tabs"). Any other agent starts on the command path with its launch command (see "Project agent commands").
 - A variant takes nothing from the entry of its built-in agent. `{ "harness": "dsh", "args": ["--fast"] }` runs `dsh --fast`, also when `agents.dsh.command` names a wrapper.
-- A tab of a variant follows the rules of its harness: the Enter loop of dsh, the subagent wait and the mail read of dsh and Antigravity, and the Beast Mode files of that harness. The run record holds the agent name and the harness of each tab, so a resumed run knows the harness after a variant leaves `agents`.
+- A tab of a variant follows the rules of its harness: the Enter loop of dsh, the subagent wait and the mail read of dsh, Antigravity, and OpenCode, and the Beast Mode files of that harness. The run record holds the agent name and the harness of each tab, so a resumed run knows the harness after a variant leaves `agents`.
 - The word rule keeps a `KEY=value` prefix out: `--model=opus` is one flag word, and `FOO=1 claude` is refused.
 - `/orca-setup` offers a variant when Beast Mode is installed for its harness and the first word of its launch command is on `PATH`. It asks no question that edits `agents`.
-- The Orca panel and the web app hold the same agent rules (`orca/src/launch/rules.ts`), so the `agents` of a file are valid in all of them or in none. A `commands` entry of the launch settings may name a variant too.
+- The Orca panel and the web app hold the same agent rules (`orca/src/launch/rules.ts`), so the `agents` of a file are valid in all of them or in none. They keep the three keys `surface`, `model`, and `effort`, and they check none of them: only the installer checks those keys (`checkLaunchKeys()`, a second pass after the shared rules). A `commands` entry of the launch settings may name a variant too.
 
 ### The advanced stage
 
@@ -231,7 +256,7 @@ A **step** is one command that a worker tab runs at a point of the run. The tab 
 |---|---|
 | `after` | `phase`, `feature`, or `epic` |
 | `command` | Starts with `/`, one line, 1 to 200 characters. May hold tokens |
-| `agent` | `claude`, `dsh`, `antigravity`, or a variant that `agents` defines |
+| `agent` | `claude`, `dsh`, `antigravity`, `opencode`, or a variant that `agents` defines |
 
 | Token | Valid after |
 |---|---|
@@ -259,19 +284,123 @@ The `agents` object of `.beast-mode/orca.json` is shared with the launch setting
 
 - An agent with a launch command (a `command`, an `args` word, or both) starts a terminal with that command, waits until it is ready, and attaches the worker to it. With `agents.dsh.command` set, this is how a dsh profile reaches the tab of the `dsh` agent. A variant with `args` reaches its tab the same way, for example `claude --model opus`.
 - The `antigravity` agent is the Google Antigravity CLI. Its binary is `agy`, so `/orca-setup` looks for `agy` on PATH, and Orca starts it with `--agent antigravity`. Install the harness with `beast-mode install antigravity` (it renders into `.agent/`).
+- The `dsh` agent with no launch command starts on the agent path, and Orca starts its own `dsh-tui` there. So `/orca-setup` looks for `dsh-tui` on PATH. The official DeepSeek install (`npm install -g @deepseek-ai/dsh`) gives only `dsh`, and it ships no terminal app: its shipped profiles are `web`, `headless`, `sdk`, `sdk-minimal`, and `acp`, and `dsh tui` boots a profile named `tui` only when you made one. Orca releases with #55332 count a host with only `dsh` as one with dsh, for its chat, but a terminal tab still needs `dsh-tui`. With only `dsh` on PATH, `/orca-setup` shows a hint: install the launcher (`npm install -g @deepseek-harness-tui/dsh-tui`), or set `agents.dsh.command` to a launcher of your own that boots a dsh terminal profile with the Beast Mode bundle. Orca's Chat mode for dsh (`dsh --profile acp`) needs only `dsh`, and the orca commands run chat tabs too (see "Chat tabs"), so a dsh agent without `dsh-tui` works as a chat. A dsh variant with no `command` and no `args` follows the same rule.
+- The `opencode` agent is the OpenCode CLI. Its binary is `opencode`, the same as its id, so `/orca-setup` looks for `opencode` on PATH. Install the harness with `beast-mode install opencode` (it renders into `.opencode/`), or with the OpenCode install skill `opencode/skills/install-beast-mode/SKILL.md`.
 - `/orca-setup` asks no question about commands. Edit `agents` by hand, or edit the `command` of a built-in agent in the launch settings.
 - A start result `ready-unconfirmed` means that Orca did not confirm the ready state. It is not a fault, and the run goes on.
 - A failed start leaves its terminal open. Close it in Orca.
-- Each first start gives the Orca Task a short title (`--task-title`), and Orca shows it as the tab title, for example `[WRK] nebula-light: Phase 2 implement`, `[WRK] nebula-light: review fixes`, or `[WRK] map-view: epic docs`. Every worker title starts with the `[WRK] ` prefix (`WORKER_TAB_PREFIX` in `spec.js`). The feature name comes next, so the tabs of one run sort together, and the title has at most 60 characters. Orca opens the worker tab of the agent path with the fixed title `worker-<taskId>`, and that title protects the tab from the Task title. So after every good start that has a terminal handle, the step runs `terminal rename` with the same title, and the result holds `tabTitled: true` or `false`. A failed rename never fails the start. On the command path, the rename runs after the Enter loop of a dsh tab, so it never delays the prompt. A retry opens a new tab, and the step renames it too. A start with no terminal handle runs no rename. The rename does not change the agent status of the worker.
-- The fresh `next` call titles the tab of the coordinator itself, `[PRT] orca feature <path>` or `[PRT] orca epic <epic>` (`CONDUCTOR_TAB_PREFIX`), with the same `terminal rename` on `ORCA_TERMINAL_HANDLE`. It runs only on a `--fresh` call while Orca runs, and the action then holds `conductorTabTitled: true` or `false`. A failed rename never changes the action.
-- Orca does not own a terminal that the project command opened, so it leaves the tab open after `worker-release`. The `close` step (and the `merge` step of a lane) closes that terminal with `terminal close --terminal <handle>`, only when the run record shows that the start opened it. A start, a retry, and an agent-path tab never close a terminal. When the close fails, or when Orca refuses to release the dispatch (the worker can still run), the step stays good, closes no terminal, names the tab, and says that the tab stays open for you to close in Orca.
+- Each first start gives the Orca Task a short title (`--task-title`), and Orca shows it as the tab title, for example `[WRK] nebula-light: Phase 2 implement`, `[WRK] nebula-light: review fixes`, or `[WRK] map-view: epic docs`. Every worker title starts with the `[WRK] ` prefix (`WORKER_TAB_PREFIX` in `spec.js`). The feature name comes next, so the tabs of one run sort together, and the title has at most 60 characters. Orca opens the worker tab of the agent path with the fixed title `worker-<taskId>`, and that title protects a terminal tab from the Task title. So after every good start that has a terminal handle, the step runs `terminal rename` with the same title, and the result holds `tabTitled: true` or `false`. A failed rename never fails the start. On the command path, the rename runs after the Enter loop of a dsh tab, so it never delays the prompt. A retry opens a new tab, and the step renames it too. A start with no terminal handle runs no rename. The rename does not change the agent status of the worker. A chat worker gets no `terminal rename`: Orca names a worker chat from the Task title (`--task-title`), so the title above is the only title step of a chat worker.
+- The fresh `next` call titles the tab of the coordinator itself, `[PRT] orca feature <path>` or `[PRT] orca epic <epic>` (`CONDUCTOR_TAB_PREFIX`). A terminal coordinator gets `terminal rename` on `ORCA_TERMINAL_HANDLE`, and a chat coordinator gets `chat rename --name <title>` (with no `--session`, so Orca renames the chat that calls). It runs only on a `--fresh` call while Orca runs, and the action then holds `conductorTabTitled: true` or `false`. A failed rename never changes the action.
+- Orca does not own a terminal that the project command opened, so it leaves the tab open after `worker-release`. The `close` step (and the `merge` step of a lane) closes that terminal with `terminal close --terminal <handle>`, only when the run record shows that the start opened it. A start, a retry, and an agent-path tab never close a terminal, and no step runs a terminal verb on a chat. When the close fails, or when Orca refuses to release the dispatch (the worker can still run), the step stays good, closes no terminal, names the tab, and says that the tab stays open for you to close in Orca.
 - Orca releases only a settled worker. A tab that `close --discard` drops before it reported (a stalled tab, or a tab whose turn ended on an error) gets the refusal `dispatch_inactive`, and before fix 10 it stayed a live worker with an open terminal and a mailbox: a "continue" typed into it, or its old resume mail, started it again beside the new tab of the same work, on the same tree. So `close --discard` now runs `orchestration worker-stop --dispatch <id>` for each dispatch that Orca refused as not settled. The stop fences the dispatch and stops its agent terminal and its helpers, and the step closes an own terminal that Orca does not close. A plain `close` never stops a tab, and a gone dispatch gets no stop. A failed stop never fails the close: the say line ends "Its tab can still work: stop it in Orca before a new tab of the same work starts."
 
-A dsh tab refuses Enter until its session opens, and it keeps the prompt as a draft. Orca presses Enter only one time. So after each good start of a dsh tab (the `dsh` agent or a variant on the dsh harness), with or without a launch command, `start` reads the tab and presses Enter every 2 seconds until the turn starts. It stops after 45 seconds, and it presses nothing while the tab waits on a person. A Claude Code tab and an Antigravity tab get no extra Enter: Orca watches the turn start of both, and an Antigravity tab submits the prompt Orca types (measured on agy 1.5.18 with Orca 1.4.265). The start result names `submit`: `confirmed` or `unconfirmed`. `unconfirmed` is not a fault. When the prompt is still a draft in the tab, press Enter there yourself.
+A dsh terminal tab refuses Enter until its session opens, and it keeps the prompt as a draft. Orca presses Enter only one time. So after each good start of a dsh terminal tab (the `dsh` agent or a variant on the dsh harness), with or without a launch command, `start` reads the tab and presses Enter every 2 seconds until the turn starts. It stops after 45 seconds, and it presses nothing while the tab waits on a person. A Claude Code tab and an Antigravity tab get no extra Enter: Orca watches the turn start of both, and an Antigravity tab submits the prompt Orca types (measured on agy 1.5.18 with Orca 1.4.265). Whether an OpenCode tab needs an extra Enter is not yet measured (task 4.6 of the opencode-support feature). Orca does not watch the turn start of an opencode tab, so a start receipt can read `ready` with no proof. The start result names `submit`: `confirmed` or `unconfirmed`. `unconfirmed` is not a fault. When the prompt is still a draft in the tab, press Enter there yourself. A chat worker runs no Enter loop (fix 1): its task arrives as a turn, and `submit` comes from the state of the start receipt.
 
-A dsh tab that starts a subagent ends its turn at once. dsh brings the result in as a new turn later, often after 15 minutes or more, and Orca reports the turn end as an escalation. So before `next` sends the resume text to an idle dsh tab with open work, it reads the file times of the session folders of that workspace in the dsh home. When a subagent session of the tab wrote in the last 10 minutes, `next` gives `wait`, sends nothing, and counts no escalation. The session of the tab, an older session, and the session of a coordinator on dsh never count. The dsh home is the first `DSH_HOME=` line of the script that the launch command of the tab names on PATH, for example `export DSH_HOME="$HOME/.dsh-personal"`, else the `DSH_HOME` of the environment, else `~/.dsh`. The launch command of the tab is the command that the tab ran, else the launch command of its agent (none on the agent path), else, for an agent that the settings no longer define, the launch command of `agents.dsh`. The launch rules refuse an `env` key in an agent entry (`agent-env`), so set the home in that script. When a dsh tab stays idle and no subagent runs, say "resume" to the coordinator.
+A dsh tab that starts a subagent ends its turn at once. dsh brings the result in as a new turn later, often after 15 minutes or more, and Orca reports the turn end as an escalation. So before `next` sends the resume text to an idle dsh tab with open work, it reads the file times of the session folders of that workspace in the dsh home. When a subagent session of the tab wrote in the last 10 minutes, `next` gives `wait`, sends nothing, and counts no escalation. The session of the tab, an older session, and the session of a coordinator on dsh never count. The dsh home is the first `DSH_HOME=` line of the script that the launch command of the tab names on PATH, for example `export DSH_HOME="$HOME/.dsh-personal"`, else the `DSH_HOME` of the environment, else `~/.dsh`. The launch command of the tab is the command that the tab ran, else the launch command of its agent (none on the agent path), else, for an agent that the settings no longer define, the launch command of `agents.dsh`. The launch rules refuse an `env` key in an agent entry (`agent-env`), so set the home in that script. A dsh chat worker runs the `dsh` binary that Orca starts in its ACP mode, never the wrapper of `agents.dsh.command`, so the read takes the chat homes instead (see "Chat tabs"): the `DSH_HOME` of the dsh agent settings of Orca, the `DSH_HOME` of the environment, and `~/.dsh`, each counted once. When a dsh tab stays idle and no subagent runs, say "resume" to the coordinator.
+
+Orca #55332 adds native dsh status hooks. With them, Orca keeps a dsh tab `working` while its subagents run (`SubagentStart` and `SubagentStop`), holds back the turn end, and `worker-show` names the tab as `waiting on its background task`. `next` reads that text as busy, so the run waits for the wake that Orca sends when the last subagent stops. The session read above stays as the fallback, for three cases: Orca installs its hooks only into the dsh home of its own process (`DSH_HOME`, else `~/.dsh`), so a wrapper home such as `~/.dsh-personal` gets none (a dsh chat gets no wrapper at all, and a dsh chat gets no background wake from Orca, so for a dsh chat the session read is required, not a fallback: it reads the chat homes); Orca drops the subagents of a tab at a compact; and Orca stops counting a subagent after 45 quiet minutes. Orca's longer retry of a held dsh prompt (4 minutes) skips orchestration sends, so the Enter loop above stays too.
 
 An Antigravity tab delegates the same way: `invoke_subagent` returns at once, the tab ends its turn, and the result comes back as a message. Orca 1.4.265 keeps such a tab `working` while it waits, so the run usually just waits. When Orca does show an idle Antigravity tab with open work, `next` reads the Antigravity data folder (`$ANTIGRAVITY_APP_DATA_DIR`, else `~/.gemini/antigravity-cli`) before it sends the resume text: the conversation of the tab is the entry of its worktree in `cache/last_conversations.json` that started after the tab, and its subagents are the files of `brain/<conversation>/.system_generated/subagents/`. When a subagent log of the tab wrote in the last 10 minutes, `next` gives `wait`. The conversation of a coordinator on Antigravity (`ANTIGRAVITY_CONVERSATION_ID`) never counts as the tab. An Antigravity tab with mail that Orca never delivered gets the resume text with a mail line, as a dsh tab does.
+
+An OpenCode tab waits the same way. When Orca shows an idle or quiet OpenCode tab with open work, and its own subagent counts (it is busy now, with a write in the last 60 minutes, or it wrote in the last 10 minutes), `next` gives `wait` with `opencode:` detail lines, and sends no resume text. The fact reads the OpenCode store read-only: `$OPENCODE_DB`, else `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`. A build of some OpenCode release channels names its store `opencode-<channel>.db`: set `OPENCODE_DB` to that file. The session of the tab is the one that started after the tab in its worktree, and its subagents are the child sessions of that session. A busy flag counts only while the subagent wrote in the last 60 minutes, so a stale flag from a crashed process cannot hold the run. The read needs Node.js 22.13 or later for `node:sqlite`. Any fault, a missing store, or an older Node.js gives "not active" with one detail line, so the run keeps the resume send. An OpenCode tab with mail that Orca never delivered gets the resume text with a mail line, as a dsh tab does.
+
+---
+
+## Chat tabs
+
+An Orca agent tab is a terminal or a chat. Both roles of a run work in either one: the coordinator tab that you start `/orca-feature` or `/orca-epic` in, and each worker tab.
+
+### The four tab kinds
+
+`beast-mode orca` reads the kind of the tab that calls it from two variables of Orca:
+
+| Kind | Environment | Result |
+|---|---|---|
+| terminal | `ORCA_TERMINAL_HANDLE` set, and it does not start with `structworker_` | The run goes on. The fresh call titles the tab with `terminal rename` |
+| chat | `ORCA_AGENT_SESSION_ID` set, and no terminal handle | The run goes on. The fresh call titles the tab with `chat rename --name` |
+| chat worker | `ORCA_TERMINAL_HANDLE` starts with `structworker_` | The run stops `worker-tab`: the tab is a worker of an Orca run, and a run started there would nest inside a worker. Open your own agent tab, a terminal tab or a chat tab, and run the command there |
+| none | neither variable | The run stops `not-orca-tab`, and the text names both kinds |
+
+A chat worker carries both variables, so the check for it comes first. No step passes a caller handle or `--from`: from a chat, the Orca CLI finds the caller from the session.
+
+### The surface of a worker tab
+
+The surface is `chat` or `terminal`. The run decides it in this order:
+
+1. **A command line forces a terminal.** An agent with a `command` or an `args` word starts a terminal with that command line, on the command path (see "Project agent commands"). `"surface": "chat"` with a command line is refused (`agent-surface`).
+2. **`agents.<id>.surface`.** `"chat"` or `"terminal"` forces the surface. A forced surface starts on the launch path: `agent launch --surface <surface>`, then `worker-start --terminal <address>` on the tab that opened. The record holds `path: launch` and the `surface`, and the start result names both.
+3. **The Orca setting.** With `surface` at `"orca"` (the default) or absent, Orca picks the surface of its own setting (Settings, Agents: Chat or CLI for each agent). The run starts on the agent path (`worker-start --agent <harness>`) and reads the surface from the receipt and from `worker-show`. A chat tab has the address `structworker_...` or `orca_session_id:...`.
+
+`beast-mode orca detect` reports each agent's `surface` (`chat`, `terminal`, or `unknown`) and `surfaceFrom`: `command`, `orca.json`, `orca-setting`, or `unknown`. It reads the Orca setting read-only from the Orca user data (`profile-state.db` through `node:sqlite`, else `orca-data.json`), and it reports `orcaSettings.state` as `read`, `none`, `no-sqlite`, or `unreadable`. A read that fails never fails `detect`: the surface reads `unknown`, and the run learns it from Orca at the first start. A worker's surface is read again from Orca on each `next`, and the record value only helps a run whose read failed.
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "claude": { "surface": "chat" },
+    "dsh": { "command": "dsh-personal" },
+    "dsh-chat": { "harness": "dsh", "surface": "chat" }
+  }
+}
+```
+
+Here the Claude phases open as chat tabs, the dsh phases open as terminals through the `dsh-personal` wrapper, and the `dsh-chat` variant opens dsh as a chat.
+
+### The fallback and the forced chat
+
+- **The fallback to a terminal.** When Orca opens another surface than the one that the run asked for (an `agent launch` that answers a terminal for a chat), the record holds the surface that really opened, and the result names the fallback (`fellBack`). The run treats the tab as that terminal, so its release closes the terminal.
+- **A forced chat stays open.** A chat that the launch path opened and `worker-start --terminal` adopted holds no worker resource of Orca, so `worker-release` answers `retained`, and no CLI closes a chat. The `close` step then says that the chat tab stays open, and the result holds `chatClosed: false`. Close that tab in Orca. A chat worker that Orca made itself (the agent path) is released and retired by Orca. A forced terminal is a terminal that `close` closes (fix 3).
+- A forced surface that Orca cannot open fails the start like any start: stop or clear when Orca named no Task, retry or stop when it named one, and `start-unknown` for a launch past its time limit or one that Orca lost.
+
+### The dsh chat setup
+
+Orca's Chat mode for dsh runs `dsh --profile acp`, and it needs only the official `dsh` (no `dsh-tui`). The Beast Mode skills reach a dsh chat through the `acp` profile, so add the bundle to it:
+
+```sh
+dsh plugin --profile acp add beast-mode
+```
+
+- **The chat homes.** A dsh chat writes its session, and the sessions of its subagents, under `<chat home>/sessions/<project key>/`. The chat homes are the `DSH_HOME` of the dsh agent settings of Orca, the `DSH_HOME` of the environment, and `~/.dsh`, with a repeated folder counted once.
+- **A wrapper home does not apply.** Orca starts a chat with the `dsh` binary, never with the wrapper of `agents.dsh.command`. A `DSH_HOME` that only the wrapper script sets is not a chat home, and the bundle that you add through the wrapper profile does not reach a chat.
+- **`detect` reports it.** `dshChat` holds the chat homes with the state of the bundle in each (`present`, `no-profile`, `no-bundle`, or `unreadable`), `ready`, and a `hint` when no chat home holds the bundle: the command above. `/orca-setup` shows that hint when a dsh agent is a chat, or when only the official `dsh` is on PATH.
+- **No background wake.** A dsh chat gets no wake from Orca while its subagent runs, so the child-activity read (fix 2) is required for a dsh chat: it reads the chat homes. A dsh chat worker therefore waits the way an idle dsh terminal tab does.
+
+### `model` and `effort`
+
+A variant sets the model of its tab with `model`, and the effort level with `effort`:
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "claude-opus": { "harness": "claude", "model": "opus", "effort": "high" }
+  }
+}
+```
+
+- The step passes both values to `worker-start --agent` (the agent path) and to `agent launch` (the launch path). It never passes them to a `worker-start --terminal`, to a retry (Orca carries the model over), or to `terminal create`.
+- `model` is refused for the `dsh` harness (`dsh` has no `--model` flag) and for an agent with a command line: put the model in the command line. `effort` needs `model`. See "Agent variants" for the shape and the codes.
+- The check proves the shape only. Orca checks the model and the effort against its own catalog at the start, and a refusal names the agent and the `model` key to change. The run never retries such a start by itself.
+- An OpenCode model in a new lane makes the worktree first, because Orca refuses an OpenCode model in a new worktree.
+- **A known limit.** The `model` shape refuses `#`, so an OpenCode `provider/model#variant` value is refused. A project script in `command` stays the way to give a tab a model with a `#variant` (see "Agent variants").
+
+### What each workaround does for a chat
+
+The run holds workarounds for known Orca behavior, each marked `fix <n>` in the code. This table says what each one does for a terminal tab, a chat worker, and a chat coordinator.
+
+| Fix | Terminal tab | Chat worker | Chat coordinator |
+|---|---|---|---|
+| fix 1, the dsh Enter loop | presses Enter until the turn starts | off: the task arrives as a turn, and `submit` comes from the receipt state | none |
+| fix 2, the child-activity wait | an idle dsh, Antigravity, or OpenCode tab with a writing subagent waits | kept as the fallback. Required for dsh: a dsh chat gets no background wake. A dsh chat reads the chat homes | none |
+| fix 3, the own-terminal close | closes the terminal of a command-path start after its release | never on a chat. A forced terminal is closed. A forced chat stays open | none |
+| fix 5 and fix 6, the titles | `--task-title`, then `terminal rename` | `--task-title` only: Orca names a worker chat from the Task title | `chat rename --name` |
+| fix 7, undelivered mail and lost wakes | the resume send names stuck mail, and the run mailbox read finds a lost wake | kept | kept |
+| fix 8, the stale turn | a quiet `working` tab gets the resume text | kept | none |
+| fix 9 and fix 13, open questions | the `question` action | kept: the payload names the dispatch | kept |
+| fix 10, `worker-stop` on a discard | stops an unsettled tab | kept: it stops the chat worker | none |
+| fix 14, the timer early end | ends early on run mail that Orca holds while a background command runs (stablyai/orca#50863) | none | kept. A chat coordinator holds no wake card for its background command, so a wake can come before the timer ends |
+
+The #50863 hold is a fact about a terminal coordinator only. The live behavior of a chat coordinator is `MANUAL`, like the other live Orca runs.
 
 ---
 
@@ -296,6 +425,8 @@ Every step prints one JSON object with `"schema": 1` and nothing else. Every dec
 | `config` | Prints the settings. With `--write <file>`, writes the `orchestration` object |
 
 Every step takes `--project <dir>` and `--plugin-root <dir>`.
+
+A `start` action names its `path`: `agent` (`worker-start --agent`), `command` (a terminal that the project command opens), or `launch` (`agent launch --surface`, for an agent with `surface` `chat` or `terminal`). A `start` action on the launch path also names the `surface` it asks for: `chat` or `terminal`. The start result and the record name the surface of the tab that opened.
 
 `next` answers with one action:
 
@@ -332,6 +463,7 @@ Type a fault, a change, or guidance at any point of a run. The coordinator write
 The docs, git, and the Orca state are the state of record. The run record under `.beast-mode/briefs/` is a helper that names the active tab. An absent record costs at most one repeated stage. A record that exists and cannot be read or parsed stops the run (`record-unreadable`). It never reads as absent, because a new start would open a second tab on the same work.
 
 - When the run ends, or the coordinator tab closes, run the same command again: `/orca-feature <path>` or `/orca-epic <epic>`. The script reads the real state and goes on.
+- A resume reads the surface of each active tab again from Orca (`worker-show`). The `surface` of the run record only helps when that read fails, so a changed Orca setting or a lost record never leaves the run with a wrong tab kind.
 - While a tab of the run still works, a second run stops `tab-still-runs` and names the tab. Wait for that tab, then run the command again.
 - A tab that Orca lost gives a question: open a new tab for the work, or stop.
 - A failed start gives a question: retry, or stop. After three failed starts of one chain, the run stops `circuit-broken`.

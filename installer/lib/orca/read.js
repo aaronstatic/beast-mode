@@ -27,18 +27,64 @@ export const MAX_PROBLEMS = 20;
 
 /**
  * The built-in agent ids. Each one is also an Orca `--agent` id and a Beast Mode harness id. A stage takes one
- * of them, or the name of an agent variant of `agents` (see agentLaunch()).
+ * of them (claude, dsh, antigravity, opencode), or the name of an agent variant of `agents` (see agentLaunch()).
  */
-export const AGENT_IDS = ['claude', 'dsh', 'antigravity'];
+export const AGENT_IDS = ['claude', 'dsh', 'antigravity', 'opencode'];
 
 /**
  * The binary of each harness: the first word of the launch of an agent that names no `command`. Orca
- * launches the Antigravity CLI as `agy`.
+ * launches the Antigravity CLI as `agy` and OpenCode as `opencode`.
  */
-export const HARNESS_BINARIES = Object.freeze({ claude: 'claude', dsh: 'dsh', antigravity: 'agy' });
+export const HARNESS_BINARIES = Object.freeze({ claude: 'claude', dsh: 'dsh', antigravity: 'agy', opencode: 'opencode' });
 
 /** The name of an agent of `agents`: a built-in id, or the name of a variant. */
 export const AGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The prefix of the address of an Orca chat worker (chat-tabs A3). */
+export const CHAT_WORKER_PREFIX = 'structworker_';
+
+/** The prefix of the address of an Orca chat session (chat-tabs A3). */
+export const ORCA_SESSION_PREFIX = 'orca_session_id:';
+
+/**
+ * True for the address of an Orca chat: a chat worker or a chat session. No terminal verb takes such an
+ * address. Pure.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isChatAddress(value) {
+  return typeof value === 'string' && (value.startsWith(CHAT_WORKER_PREFIX) || value.startsWith(ORCA_SESSION_PREFIX));
+}
+
+/** The surfaces of a worker tab (chat-tabs A3): a chat of Orca, or a terminal. */
+export const WORKER_SURFACES = Object.freeze(['chat', 'terminal']);
+
+/**
+ * The surface of a worker from the handle that Orca names for it (chat-tabs P2, Decision 4): `chat` for a
+ * chat worker (`structworker_`) or a chat session (`orca_session_id:`), `terminal` for any other handle,
+ * null for no handle. The surface is read from Orca, never assumed from a setting. Pure.
+ *
+ * @param {unknown} handle The `terminal` of a receipt or of `worker-show`.
+ * @returns {'chat' | 'terminal' | null}
+ */
+export function surfaceOf(handle) {
+  if (typeof handle !== 'string' || handle.length === 0) return null;
+  return isChatAddress(handle) ? 'chat' : 'terminal';
+}
+
+/**
+ * The values of `agents.<name>.surface` (chat-tabs Decision 10): `orca` follows the Orca setting, the
+ * default. `chat` and `terminal` force the kind of the tab, which then opens through `orca agent launch`.
+ * An installer-only key: the launch rules of the panel keep it and check none of it (Decision 13).
+ */
+export const AGENT_SURFACES = Object.freeze(['orca', 'chat', 'terminal']);
+
+/** The shape of the `model` key of an agent entry (chat-tabs Decision 12): 1 to 128 characters, the first a letter or a digit. */
+const AGENT_MODEL = /^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,127}$/;
+
+/** The shape of the `effort` key of an agent entry (chat-tabs Decision 12): 1 to 32 characters, the first a letter. */
+const AGENT_EFFORT = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The most entries that `agents` holds. */
 export const MAX_AGENTS = 32;
@@ -265,6 +311,78 @@ export function agentLaunch(config, name) {
 }
 
 /**
+ * True for an agent entry that holds a command line: a `command` key, or a
+ * word in `args`. The same test as the null case of joinedLaunch(), so an
+ * entry with a command line never starts on the agent path. Pure.
+ *
+ * @param {Record<string, unknown>} entry
+ * @returns {boolean}
+ */
+function hasCommandLine(entry) {
+  return hasKey(entry, 'command') || (Array.isArray(entry.args) && entry.args.length > 0);
+}
+
+/**
+ * The harness of one agent entry that agentLaunch() accepts: the built-in id
+ * of a built-in name, else the `harness` of the variant.
+ *
+ * @param {string} name
+ * @param {Record<string, unknown>} entry
+ * @returns {string}
+ */
+function entryHarness(name, entry) {
+  return AGENT_IDS.includes(name) ? name : /** @type {string} */ (entry.harness);
+}
+
+/**
+ * Does the `model` of an entry pass the rule of chat-tabs Decision 12: the
+ * shape, not the `dsh` harness (dsh has no launch-time model), and no command
+ * line (a command line opens its own terminal)? Pure.
+ *
+ * @param {string} name
+ * @param {Record<string, unknown>} entry
+ * @returns {boolean}
+ */
+function modelOk(name, entry) {
+  return (
+    typeof entry.model === 'string' &&
+    AGENT_MODEL.test(entry.model) &&
+    entryHarness(name, entry) !== 'dsh' &&
+    !hasCommandLine(entry)
+  );
+}
+
+/**
+ * The installer-only launch keys of one agent (chat-tabs Decisions 10, 12
+ * and 13): `surface` (from AGENT_SURFACES), `model`, and `effort`. The
+ * default surface is `orca`, and a broken value answers the default: a value
+ * outside the three, and `chat` with a command line, which the schema
+ * refuses. `model` and `effort` answer null when the key is absent or broken
+ * (a bad shape, the `dsh` harness, or a command line for the model; a bad
+ * shape or no valid model for the effort), so a caller never passes a value
+ * that Orca always refuses. Null for a name that agentLaunch() answers null,
+ * so a caller never reads the keys of an agent that does not exist.
+ * agentLaunch() keeps its three keys, so the launch table that it shares
+ * with the panel stays as it is. Pure.
+ *
+ * @param {Record<string, unknown> | null | undefined} config The parsed root object of orca.json, or null.
+ * @param {unknown} name An agent name.
+ * @returns {{ surface: 'orca' | 'chat' | 'terminal', model: string | null, effort: string | null } | null}
+ */
+export function agentPrefs(config, name) {
+  if (agentLaunch(config, name) === null) return null;
+  const agents = isPlainObject(config) && isPlainObject(config.agents) ? config.agents : null;
+  const entry = agents !== null && hasKey(agents, /** @type {string} */ (name)) ? agents[/** @type {string} */ (name)] : undefined;
+  if (!isPlainObject(entry)) return { surface: 'orca', model: null, effort: null };
+  const value = entry.surface;
+  const valid = AGENT_SURFACES.includes(/** @type {string} */ (value)) && !(value === 'chat' && hasCommandLine(entry));
+  const model = modelOk(/** @type {string} */ (name), entry) ? /** @type {string} */ (entry.model) : null;
+  const effort =
+    model !== null && typeof entry.effort === 'string' && AGENT_EFFORT.test(entry.effort) ? entry.effort : null;
+  return { surface: valid ? /** @type {'orca' | 'chat' | 'terminal'} */ (value) : 'orca', model, effort };
+}
+
+/**
  * Is the value a valid agent reference for a stage or a step: a built-in
  * id, or a variant name that `agents` defines? The entry of a variant is
  * checked on its own (checkAgents), so a defined name never adds a second
@@ -344,6 +462,45 @@ function checkAgents(config, problem) {
     if (harnessOk && argsOk && commandOk) {
       const launch = joinedLaunch(entry, builtIn ? name : /** @type {string} */ (entry.harness));
       if (launch !== null && launch.length > MAX_COMMAND) problem('agent-command', at);
+    }
+  }
+}
+
+/**
+ * The installer-only rules of the launch keys of `agents` (chat-tabs
+ * Decision 13): a second pass after checkAgents(), which stays the mirror
+ * of `orca/src/launch/rules.ts`. For each entry in the order of the file:
+ * `agent-surface` at `.surface` for a value outside AGENT_SURFACES, and for
+ * `"chat"` with a command line (`command`, or an `args` word), because a
+ * command line opens its own terminal. `terminal` with a command line is
+ * valid: the command path opens a terminal anyway. Then `agent-model` at
+ * `.model` (another shape, the `dsh` harness, or a command line) and
+ * `agent-effort` at `.effort` (another shape, or no `model` key). The pass skips an entry
+ * that failed `agent-name` or `agent-not-object`, and it reads the first 32
+ * entries only, as checkAgents() does. Its problems go through the same
+ * `problem`, so they count toward the cap of 20.
+ *
+ * @param {Record<string, unknown>} config
+ * @param {(code: string, at: string) => void} problem
+ * @returns {void}
+ */
+function checkLaunchKeys(config, problem) {
+  if (!isPlainObject(config.agents)) return;
+  for (const name of Object.keys(config.agents).slice(0, MAX_AGENTS)) {
+    if (!AGENT_NAME.test(name)) continue;
+    const entry = config.agents[name];
+    if (!isPlainObject(entry)) continue;
+    const at = keyPath('$.agents', name);
+    if (hasKey(entry, 'surface')) {
+      const value = entry.surface;
+      if (!AGENT_SURFACES.includes(/** @type {string} */ (value)) || (value === 'chat' && hasCommandLine(entry))) {
+        problem('agent-surface', `${at}.surface`);
+      }
+    }
+    if (hasKey(entry, 'model') && !modelOk(name, entry)) problem('agent-model', `${at}.model`);
+    if (hasKey(entry, 'effort')) {
+      const shape = typeof entry.effort === 'string' && AGENT_EFFORT.test(entry.effort);
+      if (!shape || !hasKey(entry, 'model')) problem('agent-effort', `${at}.effort`);
     }
   }
 }
@@ -511,8 +668,9 @@ function checkOrchestration(raw, problem, isRef) {
  * `orca/src/launch/rules.ts` does), then `not-json`, `not-object`, and
  * `version`. Then the agent rules shared with launch-config
  * (`agents-not-object`, `agents-too-many`, `agent-name`, `agent-not-object`,
- * `agent-harness`, `agent-env`, `agent-args`, `agent-command`), and the rules
- * of the orchestration object table: `orchestration-not-object`,
+ * `agent-harness`, `agent-env`, `agent-args`, `agent-command`), then the
+ * installer-only launch keys of an agent (`agent-surface`, `agent-model`, `agent-effort`, checkLaunchKeys()),
+ * and the rules of the orchestration object table: `orchestration-not-object`,
  * `stages-not-object`, `stage-unknown`, `stage-agent`, `commit-value`,
  * `concurrent-value`, the step codes (`steps-not-array`, `steps-too-many`,
  * `step-not-object`, `step-unknown-key`, `step-after`, `step-command`,
@@ -553,6 +711,7 @@ export function parseOrcaConfig(text) {
 
   if (value.version !== 1) problem('version', '$.version');
   checkAgents(value, problem);
+  checkLaunchKeys(value, problem);
   const present = hasKey(value, 'orchestration');
   if (present) checkOrchestration(value.orchestration, problem, (ref) => isAgentRef(value, ref));
 
@@ -1538,7 +1697,10 @@ function text(value) {
 /**
  * Normalize the `active` entry of a record. Null for no entry. Undefined
  * for an entry that names no stage or no dispatch, which makes the whole
- * record unreadable. Unknown keys stay.
+ * record unreadable. Unknown keys stay. `surface` (chat-tabs A3) is an
+ * additive key, so the schema stays 1: `chat`, `terminal`, or null for a
+ * record of an earlier version or another value. It is a helper: `next`
+ * reads the surface of the tab from `worker-show` on every call.
  *
  * @param {unknown} value
  * @returns {Record<string, any> | null | undefined}
@@ -1560,6 +1722,7 @@ function readActive(value) {
     startedAt: text(value.startedAt),
     sendBacks: count(value.sendBacks, 0),
     escalations: count(value.escalations, 0),
+    surface: WORKER_SURFACES.includes(value.surface) ? value.surface : null,
   };
 }
 

@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -66,6 +67,12 @@ import {
   readAntigravityChild,
   resolveAntigravityHome,
 } from '../lib/orca/antigravity.js';
+import {
+  OPENCODE_CHILD_ACTIVE_MS,
+  OPENCODE_CHILD_BUSY_MAX_MS,
+  opencodeChildFact,
+  readOpenCodeChild,
+} from '../lib/orca/opencode.js';
 import {
   DSH_CHILD_ACTIVE_MS,
   dshChildFact,
@@ -124,6 +131,7 @@ import {
   turnStartOf,
   undeliveredMail,
 } from '../lib/orca/exec.js';
+import { resolveOpenCodeStore } from '../readers/opencode.js';
 import { createTempProjectRoot, removeFixture } from './helpers.js';
 
 const PLUGIN_ROOT = findPluginRoot(import.meta.dirname);
@@ -131,7 +139,9 @@ const BIN = path.join(PLUGIN_ROOT, 'installer', 'bin', 'beast-mode.js');
 const NODE = '/usr/bin/node';
 const FAKE_ORCA = 'fake-orca';
 const NOW = new Date('2026-11-18T07:10:00.000Z');
-const ACTIONS = ['branch', 'start', 'wait', 'send', 'close', 'commit', 'merge', 'ask', 'question', 'stop', 'done'];
+/** An absent data root for XDG_DATA_HOME: no test creates it, so no step reads a real OpenCode store. */
+const ABSENT_DATA_ROOT = path.join(os.tmpdir(), `bm-orca-absent-data-${process.pid}`);
+const ACTIONS =['branch', 'start', 'wait', 'send', 'close', 'commit', 'merge', 'ask', 'question', 'stop', 'done'];
 const DEFAULT_CONFIG = { version: 1, orchestration: { stages: { implement: 'dsh' } } };
 
 // ---------------------------------------------------------------------------
@@ -1393,6 +1403,9 @@ test('exec: worker-show answers normalize by fact O3, in the field view and the 
     [ok({ state: 'ready', liveness: 'live', activity: 'idle' }), 'idle'],
     [ok({ state: 'ready', liveness: 'live', activity: 'waiting' }), 'idle'],
     [ok({ state: 'ready', liveness: 'exited' }), 'gone'],
+    [ok({ state: 'ready', liveness: 'live', activity: 'waiting on its background task `subagent` (and 1 more), since 2026-12-03T00:00:00.000Z' }), 'busy'],
+    [ok({ state: 'ready', liveness: 'live', activity: 'waiting on its background task, since 2026-12-03T00:00:00.000Z' }), 'busy'],
+    [ok({ state: 'ready', liveness: 'live', activity: 'working, but the model sent nothing for 12m' }), 'busy'],
     [ok({ state: 'ready', liveness: 'unverifiable (host_unavailable)' }), 'unknown'],
     [ok({ state: 'starting' }), 'busy'],
     [ok({ state: 'start_unknown' }), 'unknown'],
@@ -1651,10 +1664,19 @@ function testEnv(extra = {}) {
     ORCA_TERMINAL_HANDLE: 'term-test',
     ORCA_CLI_COMMAND: FAKE_ORCA,
     WSL_DISTRO_NAME: '', // host-independent: a WSL test host must not translate spec paths (issue #10)
+    XDG_DATA_HOME: ABSENT_DATA_ROOT, // no OpenCode fact reads the store of the host (section 5.9 rule 7)
     ...extra,
   };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) {
     delete env[key];
+  }
+  // The store and the session of an OpenCode shell that runs the suite never reach a step.
+  for (const key of ['OPENCODE_DB', 'OPENCODE_SESSION_ID']) {
+    if (!(key in extra)) delete env[key];
+  }
+  // A suite that runs inside an Orca chat leaks the session and the data path: a test that deletes the handle would read as a chat.
+  for (const key of ['ORCA_AGENT_SESSION_ID', 'ORCA_USER_DATA_PATH']) {
+    if (!(key in extra)) delete env[key];
   }
   return env;
 }
@@ -1685,7 +1707,7 @@ function makeProject({
   docs = {},
 } = {}) {
   const root = createTempProjectRoot();
-  for (const id of ['claude', 'dsh', 'antigravity']) {
+  for (const id of ['claude', 'dsh', 'antigravity', 'opencode']) {
     const dir = path.join(root, ...adapters[id].harnessRoot.split('/'));
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, '.beast-mode-manifest.json'), '{}\n');
@@ -4477,6 +4499,9 @@ test('dsh submit: turnStartOf reads the turn signal of the field view, and recei
   const turnOf = (result) => turnStartOf(ok(result)).turn;
   const live = { state: 'ready', stage: 'input_accepted', liveness: 'live' };
   for (const activity of ['working', 'waiting', 'blocked']) assert.equal(turnOf({ ...live, activity }), 'started', activity);
+  for (const activity of ['working, but the model sent nothing for 12m', 'waiting on its background task `subagent`, since 2026-12-03T00:00:00.000Z']) {
+    assert.equal(turnOf({ ...live, activity }), 'started', activity);
+  }
   assert.equal(turnOf({ state: 'succeeded', stage: 'settled' }), 'started');
   assert.equal(turnOf({ state: 'failed', stage: 'settled' }), 'started', 'a report settled the worker, so its turn ran');
   assert.equal(turnOf({ ...live, activity: 'waiting', waitingOnHuman: 'question (via hook)' }), 'started', 'a started turn comes first');
@@ -6687,6 +6712,9 @@ test('fix 8: turnQuietMs reads the quiet time of a working turn from both worker
   assert.equal(turnQuietMs(ok(workingView('45m ago', { waitingOnHuman: 'AskUserQuestion' })), NOW), null);
   assert.equal(turnQuietMs(ok(workingView('a while back')), NOW), null);
   assert.equal(turnQuietMs(ok(workingView(undefined)), NOW), null);
+  // A stalled turn (Orca #52731) is a working turn; a turn held open for background tasks is not.
+  assert.equal(turnQuietMs(ok(workingView('20m ago', { activity: 'working, but the model sent nothing for 20m' })), NOW), 20 * MINUTE);
+  assert.equal(turnQuietMs(ok(workingView('20m ago', { activity: 'waiting on its background task, since 2026-12-03T00:00:00.000Z' })), NOW), null);
   assert.equal(turnQuietMs(/** @type {any} */ ({ kind: 'failed', code: 'x', detail: [] }), NOW), null);
   // The --full view: projection.liveness.observedAt of the agent status.
   const full = (/** @type {string} */ activity, /** @type {string} */ source = 'agent_status') =>
@@ -7101,7 +7129,8 @@ test('antigravity: orca.json takes antigravity as a stage agent and a step agent
 });
 
 test('antigravity: CHILD_WAIT_AGENTS names dsh and antigravity, and the wait say names the agent', () => {
-  assert.deepEqual([...CHILD_WAIT_AGENTS], ['dsh', 'antigravity']);
+  // The opencode block pins the whole list: OpenCode joined it in Phase 5 of opencode-support.
+  assert.deepEqual([...CHILD_WAIT_AGENTS].slice(0, 2), ['dsh', 'antigravity']);
   assert.equal(childWaitSay('dsh'), DSH_WAIT_SAY);
   assert.equal(childWaitSay('antigravity'), 'The antigravity worker waits on its own subagent. The run waits for its report.');
 });
@@ -7248,4 +7277,608 @@ test('fix 15: a busy, quiet dsh or Antigravity tab whose helper still writes wai
   const claude = recordWith({ agent: 'claude' });
   assert.equal(wantsChildFact({ ...base, wake: 'timer' }, claude.record.active, stale), false);
   assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record: claude, worker: { ...stale, child } })), 'send');
+});
+
+test('opencode: orca.json takes opencode as a stage agent and a step agent, and the defaults stay claude and dsh', () => {
+  const config = parseOrcaConfig(
+    JSON.stringify({
+      ...DEFAULT_CONFIG,
+      orchestration: {
+        ...DEFAULT_CONFIG.orchestration,
+        stages: { plan: 'claude', implement: 'opencode', review: 'claude' },
+        steps: [{ after: 'feature', command: '/review-ux {feature}', agent: 'opencode' }],
+      },
+    })
+  );
+  assert.deepEqual(config.problems ?? [], []);
+  assert.equal(config.state, 'valid', JSON.stringify(config));
+  const stages = config.orchestration.stages;
+  assert.deepEqual([stages.plan, stages.implement, stages.verify, stages.review, stages.docs], ['claude', 'opencode', 'opencode', 'claude', 'opencode']);
+  assert.equal(config.orchestration.steps[0].agent, 'opencode');
+  const defaults = parseOrcaConfig(JSON.stringify(DEFAULT_CONFIG)).orchestration.stages;
+  assert.deepEqual([defaults.plan, defaults.implement], ['claude', 'dsh']);
+  const bare = parseOrcaConfig('{"version":1,"orchestration":{}}').orchestration.stages;
+  assert.deepEqual([bare.plan, bare.implement], ['claude', 'dsh']);
+});
+
+test('opencode: a start on an opencode stage runs worker-start --agent opencode with no submit loop', () => {
+  const root = submitProject({ version: 1, orchestration: { stages: { implement: 'opencode' } } });
+  try {
+    // No worker-show answer and no terminal send answer: a call to either fails the test.
+    const fake = submitFake({ 'worker-start': RECEIPT_1 }, []);
+    const { json, all, sleeps } = submitStart(root, fake.runner);
+    const spec = path.join(root, '.beast-mode', 'briefs', 'demo', 'orca-phase-1.md');
+    assert.deepEqual(all, [
+      ['orchestration', 'worker-start', '--spec-file', spec, '--task-title', '[WRK] demo: Phase 1 implement', '--worktree', 'current', '--agent', 'opencode', '--timeout-ms', '120000', '--json'],
+      RENAME_1,
+    ]);
+    assert.deepEqual([json.ok, json.agent, json.harness, json.path, 'submit' in json, 'enters' in json, sleeps], [true, 'opencode', 'opencode', 'agent', false, false, []], JSON.stringify(json));
+    const { record } = readRecord(root, 'demo');
+    assert.deepEqual([record.active.agent, record.active.harness], ['opencode', 'opencode']);
+  } finally {
+    removeFixture(root);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The OpenCode wait (fix 2, Phase 5 of opencode-support): an idle OpenCode
+// tab that waits on its own subagent session
+// ---------------------------------------------------------------------------
+
+/**
+ * The node:sqlite module of this host, or null. The load drops the one
+ * ExperimentalWarning of Node.js 22, as the fact does, so the test output
+ * stays clean.
+ *
+ * @type {any}
+ */
+const sqlite = (() => {
+  const emit = process.emitWarning;
+  process.emitWarning = /** @type {any} */ (
+    function (/** @type {any} */ warning, /** @type {any[]} */ ...rest) {
+      const text = typeof warning === 'string' ? warning : warning && warning.message;
+      if (typeof text === 'string' && text.includes('SQLite')) return;
+      return emit.call(process, warning, ...rest);
+    }
+  );
+  try {
+    return createRequire(import.meta.url)('node:sqlite');
+  } catch {
+    return null;
+  } finally {
+    process.emitWarning = emit;
+  }
+})();
+
+/** Whether this host holds node:sqlite. Node.js 22.13 and later hold it. */
+const HAS_SQLITE = sqlite !== null && typeof sqlite.DatabaseSync === 'function';
+
+/** The skip message of a test that writes a store, or false. */
+const SQLITE_SKIP = HAS_SQLITE ? false : 'This host holds no node:sqlite module. Node.js 22.13 and later hold it.';
+
+/** The first detail line of an OpenCode tab whose one subagent wrote 30 s ago. */
+const OC_CHILD_LINE = 'opencode: 1 subagent of the tab wrote in the last 10 minutes, the newest write 30 s ago.';
+
+/** The hint of a "no store" line whose store OPENCODE_DB does not name. */
+const OC_CHANNEL_HINT =
+  'A build of some OpenCode release channels names its store "opencode-<channel>.db". For such a build, set OPENCODE_DB to that file.';
+
+/**
+ * A temporary home and data root for the OpenCode wait tests. The store of
+ * the fact is `<data>/opencode/opencode.db`, which no test writes until it
+ * needs one.
+ *
+ * @returns {{ base: string, home: string, data: string, store: string }}
+ */
+function ocWaitSetup() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-oc-wait-'));
+  const home = path.join(base, 'home');
+  const data = path.join(base, 'data');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(path.join(data, 'opencode'), { recursive: true });
+  return { base, home, data, store: path.join(data, 'opencode', 'opencode.db') };
+}
+
+/**
+ * The step environment of an OpenCode wait test: the temporary HOME and
+ * XDG_DATA_HOME, and no OPENCODE_DB, OPENCODE_SESSION_ID, or
+ * BEAST_MODE_SQLITE of the shell that runs the suite unless `extra` sets it.
+ *
+ * @param {{ home: string, data: string }} setup
+ * @param {Record<string, string>} [extra]
+ * @returns {Record<string, string | undefined>}
+ */
+function ocEnv(setup, extra = {}) {
+  const env = testEnv({ HOME: setup.home, XDG_DATA_HOME: setup.data, ...extra });
+  for (const key of ['OPENCODE_DB', 'OPENCODE_SESSION_ID', 'BEAST_MODE_SQLITE']) {
+    if (!(key in extra)) delete env[key];
+  }
+  return env;
+}
+
+/**
+ * @typedef {Object} OcSession One session row of a test store.
+ * @property {string} id
+ * @property {string} [parent] The parent session. None for a top-level session.
+ * @property {string} directory
+ * @property {Date} created
+ * @property {Date} updated The `time_updated` of the session row.
+ * @property {Date} [busy] The `time_busy` of the session row.
+ * @property {Date} [idle] The `time_idle` of the session row.
+ * @property {Date} [message] The `time_updated` of its one message.
+ * @property {Date} [part] The `time_updated` of its one part, in its one message.
+ */
+
+/**
+ * Write the OpenCode store of a test from scratch, under os.tmpdir(): the
+ * V2 tables of OpenCode 2.4.3 with the columns that the fact reads, in WAL
+ * mode as OpenCode keeps it, and one row per session.
+ *
+ * @param {string} file
+ * @param {OcSession[]} sessions
+ */
+function ocStore(file, sessions) {
+  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${file}${suffix}`, { force: true });
+  const db = new sqlite.DatabaseSync(file);
+  try {
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec(
+      [
+        'CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, directory TEXT NOT NULL, title TEXT NOT NULL,',
+        '  agent TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, time_busy INTEGER, time_idle INTEGER, idle_outcome TEXT);',
+        'CREATE INDEX session_v2_parent ON session_v2 (parent_id);',
+        'CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL,',
+        '  time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);',
+        'CREATE TABLE session_part (message_id TEXT NOT NULL, ordinal INTEGER NOT NULL, session_id TEXT NOT NULL, type TEXT NOT NULL,',
+        '  time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));',
+      ].join('\n')
+    );
+    const session = db.prepare(
+      'INSERT INTO session_v2 (id, project_id, parent_id, directory, title, agent, time_created, time_updated, time_busy, time_idle, idle_outcome) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    const message = db.prepare('INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const part = db.prepare('INSERT INTO session_part (message_id, ordinal, session_id, type, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const at = (/** @type {Date | undefined} */ time) => (time ? time.getTime() : null);
+    db.exec('BEGIN');
+    for (const row of sessions) {
+      session.run(
+        row.id,
+        'prj_test',
+        row.parent ?? null,
+        row.directory,
+        `title of ${row.id}`,
+        row.parent ? 'solution-architect' : null,
+        row.created.getTime(),
+        row.updated.getTime(),
+        at(row.busy),
+        at(row.idle),
+        row.idle ? 'succeeded' : null
+      );
+      if (row.message || row.part) {
+        message.run(`msg_${row.id}`, row.id, 'assistant', 1, row.created.getTime(), (row.message ?? row.created).getTime(), '{}');
+      }
+      if (row.part) part.run(`msg_${row.id}`, 0, row.id, 'text', row.created.getTime(), row.part.getTime(), '{}');
+    }
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+}
+
+test('opencode: CHILD_WAIT_AGENTS names dsh, antigravity, and opencode, and the wait say names the agent', () => {
+  assert.deepEqual([...CHILD_WAIT_AGENTS], ['dsh', 'antigravity', 'opencode']);
+  assert.equal(childWaitSay('opencode'), 'The opencode worker waits on its own subagent. The run waits for its report.');
+  assert.equal(OPENCODE_CHILD_ACTIVE_MS, 10 * MINUTE);
+});
+
+test('opencode: an idle tab with an active subagent waits, an errored turn or a done stage still sends, and the reads match dsh', () => {
+  const idle = { state: 'idle', detail: [] };
+  const child = { active: true, detail: [OC_CHILD_LINE] };
+  const oc = recordWith({ agent: 'opencode' });
+  const wake = { wake: 'escalation' };
+
+  const waited = assertAction(decideFeature(facts({ flags: wake, record: oc, worker: { ...idle, child } })), 'wait');
+  assert.equal(waited.say, childWaitSay('opencode'));
+  assert.deepEqual(waited.detail, child.detail);
+  // Past the cap, the tab still waits on its subagent, with no ask.
+  assert.equal(assertAction(decideFeature(facts({ flags: wake, record: recordWith({ agent: 'opencode', escalations: 1 }), worker: { ...idle, child } })), 'wait').say, childWaitSay('opencode'));
+  // No fact, or a fact that reads "not active": the resume send of rule A4, as before.
+  assert.equal(assertAction(decideFeature(facts({ flags: wake, record: oc, worker: idle })), 'send').reason, 'escalation');
+  assert.equal(assertAction(decideFeature(facts({ flags: wake, record: oc, worker: { ...idle, child: { active: false, detail: [] } } })), 'send').reason, 'escalation');
+  // A turn that ended on an error does not restart when the subagent reports: the resume send.
+  assert.equal(assertAction(decideFeature(facts({ flags: { ...wake, stopReason: 'errored' }, record: oc, worker: { ...idle, child } })), 'send').reason, 'escalation');
+  // A done stage asks for its report.
+  assert.equal(assertAction(decideFeature(facts({ flags: wake, docs: phaseOneComplete(), record: oc, worker: { ...idle, child } })), 'send').reason, 'report');
+
+  // The reads: as for a dsh or an Antigravity tab.
+  const active = oc.record.active;
+  const base = { fresh: false, wake: null, dispatch: null, stop: false };
+  assert.equal(wantsChildFact({ ...base, wake: 'escalation' }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, wake: 'escalation', dispatch: 'disp-1' }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, fresh: true }, active, idle), true);
+  assert.equal(wantsChildFact({ ...base, wake: 'escalation', dispatch: 'disp-other' }, active, idle), false);
+  assert.equal(wantsChildFact({ ...base, fresh: true, stop: true }, active, idle), false);
+  assert.equal(wantsChildFact({ ...base, fresh: true }, active, { state: 'busy' }), false);
+  assert.equal(wantsPendingMail(base, active, idle), true);
+  assert.equal(wantsPendingMail(base, active, { state: 'busy' }), true);
+  assert.equal(wantsPendingMail({ ...base, stop: true }, active, idle), false);
+});
+
+test('opencode: the child fact finds the session of the tab, follows its subagents, and skips an older or a coordinator session', { skip: SQLITE_SKIP }, () => {
+  const setup = ocWaitSetup();
+  try {
+    const workspace = path.join(setup.base, 'worktree');
+    const read = (/** @type {Record<string, any>} */ patch = {}) =>
+      readOpenCodeChild({ file: setup.store, source: 'XDG_DATA_HOME', workspaces: [workspace], startedAt: ago(20 * MINUTE).toISOString(), now: NOW, ...patch });
+    const storeLine = `opencode: the store is ${setup.store} (XDG_DATA_HOME).`;
+
+    // No store yet. A store path that OPENCODE_DB does not name adds the channel hint.
+    assert.deepEqual([read().active, read().detail], [false, [`opencode: no store at ${setup.store}. ${OC_CHANNEL_HINT}`]]);
+    assert.deepEqual(read({ source: 'OPENCODE_DB' }).detail, [`opencode: no store at ${setup.store}.`]);
+
+    // An older session of the workspace still writes, and so does its subagent. A session of another workspace
+    // started after the tab. Neither is the tab.
+    const other = path.join(setup.base, 'other');
+    const older = [
+      { id: 'ses_old', directory: workspace, created: ago(40 * MINUTE), updated: ago(5000) },
+      { id: 'ses_old_kid', parent: 'ses_old', directory: workspace, created: ago(39 * MINUTE), updated: ago(30 * 1000) },
+      { id: 'ses_else', directory: other, created: ago(19 * MINUTE), updated: ago(5000) },
+      { id: 'ses_else_kid', parent: 'ses_else', directory: other, created: ago(18 * MINUTE), updated: ago(30 * 1000) },
+    ];
+    ocStore(setup.store, older);
+    let fact = read();
+    assert.deepEqual([fact.active, fact.session], [false, null]);
+    assert.deepEqual(fact.detail, [`opencode: no session of the tab started after the tab in ${workspace}.`, storeLine]);
+
+    // The tab writes its own session, which never counts. Its one subagent wrote 15 minutes ago and is idle since.
+    const tab = { id: 'ses_tab', directory: workspace, created: ago(19 * MINUTE), updated: ago(2000) };
+    const kid = { id: 'ses_kid', parent: 'ses_tab', directory: workspace, created: ago(18 * MINUTE), updated: ago(15 * MINUTE), busy: ago(18 * MINUTE), idle: ago(15 * MINUTE) };
+    ocStore(setup.store, [...older, tab, kid]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.session, fact.children, fact.recent, fact.busy], [false, 'ses_tab', 1, 0, 0]);
+    assert.deepEqual(fact.detail, [
+      'opencode: no subagent of the tab is busy or wrote in the last 10 minutes (1 subagent in all).',
+      `opencode: the session of the tab is ses_tab (${workspace}).`,
+      storeLine,
+    ]);
+
+    // A grandchild whose newest part is 30 s old makes the fact active, up to OPENCODE_CHILD_ACTIVE_MS after that
+    // write. Its session row and its message are older: the last write is the newest of the three.
+    const grand = {
+      id: 'ses_grand',
+      parent: 'ses_kid',
+      directory: workspace,
+      created: ago(17 * MINUTE),
+      updated: ago(16 * MINUTE),
+      message: ago(16 * MINUTE),
+      part: ago(30 * 1000),
+      busy: ago(17 * MINUTE),
+      idle: ago(20 * 1000),
+    };
+    ocStore(setup.store, [...older, tab, kid, grand]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.children, fact.recent, fact.busy, fact.newestAt], [true, 2, 1, 0, ago(30 * 1000).toISOString()]);
+    assert.equal(fact.detail[0], OC_CHILD_LINE);
+    assert.equal(read({ now: new Date(ago(30 * 1000).getTime() + OPENCODE_CHILD_ACTIVE_MS) }).active, true);
+    assert.equal(read({ now: new Date(ago(30 * 1000).getTime() + OPENCODE_CHILD_ACTIVE_MS + 1) }).active, false);
+
+    // A subagent that is busy now counts with no write in the window: its time_busy is later than its time_idle,
+    // or it was never idle.
+    ocStore(setup.store, [...older, tab, kid, { ...grand, part: ago(15 * MINUTE), busy: ago(12 * MINUTE), idle: ago(15 * MINUTE) }]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.recent, fact.busy], [true, 1, 1]);
+    assert.equal(fact.detail[0], 'opencode: 1 subagent of the tab is busy now (with a write in the last 60 minutes), the newest write 900 s ago.');
+    ocStore(setup.store, [...older, tab, { ...kid, busy: ago(12 * MINUTE), idle: undefined }]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.busy], [true, 1]);
+
+    // The line names each reason apart. A busy subagent whose last write is 30 minutes old never reads as a write
+    // in the last 10 minutes, and a subagent that wrote 30 s ago and is not busy reads as "other".
+    const worker = (/** @type {string} */ id) => ({ id, parent: 'ses_tab', directory: workspace, created: ago(17 * MINUTE), updated: ago(30 * MINUTE), busy: ago(31 * MINUTE) });
+    const writer = (/** @type {string} */ id) => ({ id, parent: 'ses_tab', directory: workspace, created: ago(17 * MINUTE), updated: ago(30 * 1000) });
+    ocStore(setup.store, [...older, tab, worker('ses_busy_1')]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.recent, fact.busy], [true, 1, 1]);
+    assert.equal(fact.detail[0], 'opencode: 1 subagent of the tab is busy now (with a write in the last 60 minutes), the newest write 1800 s ago.');
+    assert.doesNotMatch(fact.detail[0], /10 minutes/);
+    ocStore(setup.store, [...older, tab, worker('ses_busy_1'), writer('ses_wrote_1')]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.children, fact.recent, fact.busy], [true, 2, 2, 1]);
+    assert.equal(
+      fact.detail[0],
+      'opencode: 1 subagent of the tab is busy now (with a write in the last 60 minutes) and 1 other wrote in the last 10 minutes, the newest write 30 s ago.'
+    );
+    ocStore(setup.store, [...older, tab, worker('ses_busy_1'), worker('ses_busy_2'), writer('ses_wrote_1'), writer('ses_wrote_2')]);
+    assert.equal(
+      read().detail[0],
+      'opencode: 2 subagents of the tab are busy now (with a write in the last 60 minutes) and 2 others wrote in the last 10 minutes, the newest write 30 s ago.'
+    );
+    ocStore(setup.store, [...older, tab, writer('ses_wrote_1'), writer('ses_wrote_2')]);
+    assert.equal(read().detail[0], 'opencode: 2 subagents of the tab wrote in the last 10 minutes, the newest write 30 s ago.');
+
+    // Three levels only: a subagent four levels down never counts.
+    const deep = [
+      { id: 'ses_l3', parent: 'ses_grand', directory: workspace, created: ago(16 * MINUTE), updated: ago(15 * MINUTE) },
+      { id: 'ses_l4', parent: 'ses_l3', directory: workspace, created: ago(15 * MINUTE), updated: ago(1000) },
+    ];
+    ocStore(setup.store, [...older, tab, kid, { ...grand, part: ago(15 * MINUTE) }, ...deep]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.children], [false, 3]);
+
+    // The coordinator on OpenCode: a top-level session of the workspace that started after the tab. With
+    // OPENCODE_SESSION_ID it never counts as the tab. With none, the newest session of the workspace reads as the tab.
+    const coord = { id: 'ses_coord', directory: workspace, created: ago(10 * MINUTE), updated: ago(1000) };
+    ocStore(setup.store, [...older, tab, kid, grand, coord]);
+    fact = read();
+    assert.deepEqual([fact.active, fact.session], [false, 'ses_coord']);
+    fact = read({ exclude: 'ses_coord' });
+    assert.deepEqual([fact.active, fact.session], [true, 'ses_tab']);
+    // The coordinator running inside the tab session itself: that session is no tab.
+    ocStore(setup.store, [...older, tab, kid, grand]);
+    fact = read({ exclude: 'ses_tab' });
+    assert.deepEqual([fact.active, fact.session], [false, null]);
+    // The real path of the workspace finds the tab too.
+    assert.equal(read({ workspaces: [path.join(setup.base, 'link'), workspace] }).session, 'ses_tab');
+    // No start time: one line, and no store read.
+    fact = read({ startedAt: null });
+    assert.deepEqual([fact.active, fact.detail.length], [false, 1]);
+    assert.match(fact.detail[0], /^opencode: the run record holds no start time/);
+
+    // At most 500 subagents.
+    const many = Array.from({ length: 520 }, (_, index) => ({
+      id: `ses_many_${String(index).padStart(3, '0')}`,
+      parent: 'ses_tab',
+      directory: workspace,
+      created: ago(18 * MINUTE),
+      updated: ago(15 * MINUTE),
+    }));
+    ocStore(setup.store, [tab, ...many]);
+    assert.equal(read().children, 500);
+
+    // A store with no V2 tables (an OpenCode before 2.x) reads as "not active", with one line.
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${setup.store}${suffix}`, { force: true });
+    const legacy = new sqlite.DatabaseSync(setup.store);
+    legacy.exec('CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)');
+    legacy.close();
+    fact = read();
+    assert.deepEqual([fact.active, fact.detail.length], [false, 1]);
+    assert.match(fact.detail[0], /^opencode: the store read failed: .*session_v2/);
+  } finally {
+    fs.rmSync(setup.base, { recursive: true, force: true });
+  }
+});
+
+test('opencode: the store comes from OPENCODE_DB, else XDG_DATA_HOME, else ~/.local/share, and a missing, broken, or unread store gives "not active" with one line', () => {
+  // The data root of section 5.9 rule 1, from the env argument only.
+  const fallback = path.join('/h', '.local', 'share', 'opencode', 'opencode.db');
+  assert.deepEqual(resolveOpenCodeStore({ HOME: '/h', XDG_DATA_HOME: '/xdg' }), { file: path.join('/xdg', 'opencode', 'opencode.db'), source: 'XDG_DATA_HOME' });
+  assert.deepEqual(resolveOpenCodeStore({ HOME: '/h', XDG_DATA_HOME: '' }), { file: fallback, source: 'default' });
+  assert.deepEqual(resolveOpenCodeStore({ HOME: '/h' }), { file: fallback, source: 'default' });
+  assert.deepEqual(resolveOpenCodeStore({ HOME: '/h', XDG_DATA_HOME: '/xdg', OPENCODE_DB: '/db/oc.db' }), { file: '/db/oc.db', source: 'OPENCODE_DB' });
+  assert.deepEqual(resolveOpenCodeStore({ HOME: '/h', XDG_DATA_HOME: '/xdg', OPENCODE_DB: 'opencode-beta.db' }), {
+    file: path.join('/xdg', 'opencode', 'opencode-beta.db'),
+    source: 'OPENCODE_DB',
+  });
+  assert.deepEqual(resolveOpenCodeStore({ HOME: '/h', OPENCODE_DB: '' }), { file: fallback, source: 'default' });
+  assert.deepEqual(resolveOpenCodeStore({ HOME: '/h', OPENCODE_DB: ':memory:' }), { file: null, source: 'OPENCODE_DB' });
+
+  const setup = ocWaitSetup();
+  try {
+    const workspace = path.join(setup.base, 'worktree');
+    const started = { startedAt: ago(20 * MINUTE).toISOString() };
+    const fact = (/** @type {Record<string, string>} */ extra = {}, /** @type {any} */ active = started) =>
+      opencodeChildFact({ env: { HOME: setup.home, XDG_DATA_HOME: setup.data, ...extra }, now: NOW, active, workspace });
+    // One "not active" fact with one detail line. A line that needs node:sqlite reads the module line on a host with none.
+    const notActive = (/** @type {Record<string, any>} */ result, /** @type {string | RegExp} */ expected, needsSqlite = true) => {
+      assert.equal(result.active, false, JSON.stringify(result));
+      assert.equal(result.detail.length, 1, JSON.stringify(result.detail));
+      if (needsSqlite && !HAS_SQLITE) assert.match(result.detail[0], /^opencode: this Node\.js holds no node:sqlite module/);
+      else if (typeof expected === 'string') assert.equal(result.detail[0], expected);
+      else assert.match(result.detail[0], expected);
+    };
+
+    // A missing store, and a data root that does not exist: the line adds the channel hint. A missing store that
+    // OPENCODE_DB names takes no channel name, so its line holds no hint.
+    notActive(fact(), `opencode: no store at ${setup.store}. ${OC_CHANNEL_HINT}`);
+    notActive(
+      fact({ XDG_DATA_HOME: path.join(setup.base, 'nowhere') }),
+      `opencode: no store at ${path.join(setup.base, 'nowhere', 'opencode', 'opencode.db')}. ${OC_CHANNEL_HINT}`
+    );
+    notActive(fact({ OPENCODE_DB: path.join(setup.base, 'missing.db') }), `opencode: no store at ${path.join(setup.base, 'missing.db')}.`);
+    // A broken store: bytes that are no SQLite file.
+    fs.writeFileSync(setup.store, 'not a database\n'.repeat(64));
+    notActive(fact(), /^opencode: the store read failed: file is not a database/);
+    // The seam of a host with no node:sqlite, and a store in memory: no load at all.
+    notActive(fact({ BEAST_MODE_SQLITE: 'none' }), `opencode: BEAST_MODE_SQLITE holds "none", so the fact read no store at ${setup.store}.`, false);
+    notActive(fact({ OPENCODE_DB: ':memory:' }), 'opencode: OPENCODE_DB names a store in memory (":memory:"), which no other process can read.', false);
+    // No start time, and a fault inside the read: never a throw.
+    notActive(fact({}, {}), 'opencode: the run record holds no start time of the tab, so no subagent can be told apart.', false);
+    notActive(fact({}, null), /^opencode: the session read failed: /, false);
+  } finally {
+    fs.rmSync(setup.base, { recursive: true, force: true });
+  }
+});
+
+test('opencode: the child fact takes the store path, the node:sqlite load, and its seam from the token reader, so the rule lives in one module', () => {
+  const source = fs.readFileSync(path.join(import.meta.dirname, '..', 'lib', 'orca', 'opencode.js'), 'utf8');
+  const imported = [...source.matchAll(/^import .+ from '(.+)';$/gm)].map((match) => match[1]);
+  assert.deepEqual(imported, ['node:fs', '../../readers/opencode.js']);
+  // No second load of node:sqlite and no second path rule.
+  assert.doesNotMatch(source, /createRequire|'node:sqlite'|env\.XDG_DATA_HOME|env\.OPENCODE_DB\b|env\.BEAST_MODE_SQLITE/);
+});
+
+test('opencode: with no store to read, next gives an idle OpenCode tab the resume send of rule A4', () => {
+  const setup = ocWaitSetup();
+  const root = makeProject();
+  try {
+    gitIn(root, ['switch', '-q', '-c', 'feat/demo']);
+    writeRecord(root, 'demo', recordWith({ agent: 'opencode', startedAt: ago(20 * MINUTE).toISOString() }).record);
+    const fake = fakeRunner({ status: RUNNING, 'worker-show': idleShow(root) });
+    const resume = (/** @type {Record<string, string | undefined>} */ env) => {
+      const json = assertAction(orcaStep(root, ['next', '--feature', 'demo', '--wake', 'escalation', '--dispatch', 'disp-1'], { runner: fake.runner, env }).json, 'send');
+      assert.deepEqual([json.reason, json.open], ['escalation', ['**Task 1.1** open', '**Task 1.2** open']]);
+    };
+    // No store, and the absent data root of every step env.
+    resume(ocEnv(setup));
+    resume(testEnv());
+    // A broken store, and the seam of a host with no node:sqlite.
+    fs.writeFileSync(setup.store, 'not a database\n');
+    resume(ocEnv(setup));
+    resume(ocEnv(setup, { BEAST_MODE_SQLITE: 'none' }));
+    assert.equal(fake.orca().filter((args) => args[1] === 'send').length, 0, 'next only names the send');
+  } finally {
+    removeFixture(root);
+    fs.rmSync(setup.base, { recursive: true, force: true });
+  }
+});
+
+test('opencode: next waits on an active subagent of an idle OpenCode tab, with no send, no escalation count, and the opencode: detail lines', { skip: SQLITE_SKIP }, () => {
+  const setup = ocWaitSetup();
+  const root = makeProject();
+  try {
+    gitIn(root, ['switch', '-q', '-c', 'feat/demo']);
+    writeRecord(root, 'demo', recordWith({ agent: 'opencode', startedAt: ago(20 * MINUTE).toISOString() }).record);
+    const real = fs.realpathSync(root);
+    ocStore(setup.store, [
+      { id: 'ses_tab', directory: real, created: ago(19 * MINUTE), updated: ago(2000) },
+      { id: 'ses_kid', parent: 'ses_tab', directory: real, created: ago(18 * MINUTE), updated: ago(30 * 1000) },
+    ]);
+    const fake = fakeRunner({ status: RUNNING, 'worker-show': idleShow(root), send: envelope({ message: { id: 'msg_1' } }) });
+    const env = ocEnv(setup);
+    const lines = [OC_CHILD_LINE, `opencode: the session of the tab is ses_tab (${real}).`, `opencode: the store is ${setup.store} (XDG_DATA_HOME).`];
+    for (const flags of [['--wake', 'escalation', '--dispatch', 'disp-1'], ['--fresh']]) {
+      const json = assertAction(orcaStep(root, ['next', '--feature', 'demo', ...flags], { runner: fake.runner, env }).json, 'wait');
+      assert.equal(json.say, childWaitSay('opencode'));
+      assert.deepEqual(json.workers, [{ feature: 'demo', stage: 'phase', phase: 1, agent: 'opencode', dispatchId: 'disp-1' }]);
+      assert.deepEqual(json.detail, lines);
+    }
+    assert.equal(fake.orca().filter((args) => args[1] === 'send').length, 0, 'no send');
+    const active = readRecord(root, 'demo').record.active;
+    assert.deepEqual([active.escalations, active.sendBacks], [0, 0], 'no escalation count');
+
+    // Fix 15: Orca shows the lead busy, with no status for 18 minutes, while its subagent writes. It waits too.
+    fake.answers['worker-show'] = envelope(workingView('18m ago', { workspace: `repo-1::${root}` }));
+    const busy = assertAction(orcaStep(root, ['next', '--feature', 'demo', '--wake', 'timer'], { runner: fake.runner, env }).json, 'wait');
+    assert.deepEqual([busy.say, busy.detail], [childWaitSay('opencode'), lines]);
+    fake.answers['worker-show'] = idleShow(root);
+
+    // The coordinator running inside the tab session itself: that session is no tab, so the resume send comes back.
+    const own = assertAction(
+      orcaStep(root, ['next', '--feature', 'demo', '--wake', 'escalation'], { runner: fake.runner, env: ocEnv(setup, { OPENCODE_SESSION_ID: 'ses_tab' }) }).json,
+      'send'
+    );
+    assert.equal(own.reason, 'escalation');
+    // The seam of a host with no node:sqlite keeps the resume send too.
+    const none = assertAction(
+      orcaStep(root, ['next', '--feature', 'demo', '--wake', 'escalation'], { runner: fake.runner, env: ocEnv(setup, { BEAST_MODE_SQLITE: 'none' }) }).json,
+      'send'
+    );
+    assert.equal(none.reason, 'escalation');
+  } finally {
+    removeFixture(root);
+    fs.rmSync(setup.base, { recursive: true, force: true });
+  }
+});
+
+test('opencode: a busy subagent with no write in the last 60 minutes has a stale busy flag, so the tab gets the resume send, and one that wrote within 60 minutes still waits', { skip: SQLITE_SKIP }, () => {
+  assert.equal(OPENCODE_CHILD_BUSY_MAX_MS, 60 * MINUTE);
+  const setup = ocWaitSetup();
+  const root = makeProject();
+  try {
+    gitIn(root, ['switch', '-q', '-c', 'feat/demo']);
+    const startedAt = ago(90 * MINUTE).toISOString();
+    writeRecord(root, 'demo', recordWith({ agent: 'opencode', startedAt }).record);
+    const real = fs.realpathSync(root);
+    const tab = { id: 'ses_tab', directory: real, created: ago(89 * MINUTE), updated: ago(2000) };
+    // The process that ran the subagent died in a turn, so its busy flag never cleared: busy, and never idle.
+    const kid = (/** @type {number} */ wrote) => ({ id: 'ses_kid', parent: 'ses_tab', directory: real, created: ago(88 * MINUTE), updated: ago(wrote), busy: ago(wrote + 1000) });
+    const fake = fakeRunner({ status: RUNNING, 'worker-show': idleShow(root) });
+    const next = () => orcaStep(root, ['next', '--feature', 'demo', '--wake', 'escalation', '--dispatch', 'disp-1'], { runner: fake.runner, env: ocEnv(setup) }).json;
+    const read = (/** @type {Date} */ now = NOW) => readOpenCodeChild({ file: setup.store, source: 'XDG_DATA_HOME', workspaces: [real], startedAt, now });
+
+    // Busy, with a write 59 minutes ago: the flag counts, so the tab waits.
+    ocStore(setup.store, [tab, kid(59 * MINUTE)]);
+    const wait = assertAction(next(), 'wait');
+    assert.equal(wait.say, childWaitSay('opencode'));
+    assert.equal(wait.detail[0], 'opencode: 1 subagent of the tab is busy now (with a write in the last 60 minutes), the newest write 3540 s ago.');
+
+    // Busy, with a write 61 minutes ago: the flag is stale, the fact reads "not active" with one stale line, and the run sends.
+    ocStore(setup.store, [tab, kid(61 * MINUTE)]);
+    const fact = read();
+    assert.deepEqual([fact.active, fact.recent, fact.busy, fact.stale], [false, 0, 0, 1]);
+    assert.deepEqual(fact.detail, [
+      'opencode: no subagent of the tab is busy or wrote in the last 10 minutes (1 subagent in all).',
+      'opencode: 1 subagent of the tab reads busy with no write in the last 60 minutes (the newest 61 min ago), so its busy flag is stale.',
+      `opencode: the session of the tab is ses_tab (${real}).`,
+      `opencode: the store is ${setup.store} (XDG_DATA_HOME).`,
+    ]);
+    const send = assertAction(next(), 'send');
+    assert.deepEqual([send.reason, send.open], ['escalation', ['**Task 1.1** open', '**Task 1.2** open']]);
+    assert.equal(fake.orca().filter((args) => args[1] === 'send').length, 0, 'next only names the send');
+
+    // The limit holds at exactly 60 minutes, and the flag is stale 1 ms later.
+    const limit = ago(61 * MINUTE).getTime() + OPENCODE_CHILD_BUSY_MAX_MS;
+    assert.deepEqual([read(new Date(limit)).active, read(new Date(limit)).stale], [true, 0]);
+    assert.deepEqual([read(new Date(limit + 1)).active, read(new Date(limit + 1)).stale], [false, 1]);
+  } finally {
+    removeFixture(root);
+    fs.rmSync(setup.base, { recursive: true, force: true });
+  }
+});
+
+test('fix 15: a busy, quiet OpenCode tab whose subagent still writes waits, and with no live subagent it gets the resume send', () => {
+  const child = { active: true, detail: ['opencode: 1 subagent of the tab is busy now (with a write in the last 60 minutes), the newest write 180 s ago.'] };
+  const stale = { state: 'busy', detail: [], quietMs: 18 * MINUTE };
+  const base = { fresh: false, wake: null, dispatch: null, stop: false };
+  const record = recordWith({ agent: 'opencode' });
+  const active = record.record.active;
+  // The read: a busy tab reads the fact only when its turn is stale, and never on a stop request.
+  assert.equal(wantsChildFact({ ...base, wake: 'timer' }, active, stale), true);
+  assert.equal(wantsChildFact(base, active, { ...stale, quietMs: MINUTE }), false);
+  assert.equal(wantsChildFact({ ...base, stop: true }, active, stale), false);
+  // A live subagent: wait, with the child-wait say line and the opencode: lines.
+  const wait = assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: { ...stale, child } })), 'wait');
+  assert.deepEqual([wait.say, wait.detail], [childWaitSay('opencode'), child.detail]);
+  // No live subagent: the resume send of fix 8, as before.
+  assert.equal(assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: { ...stale, child: { active: false, detail: [] } } })), 'send').reason, 'escalation');
+  assert.equal(assertAction(decideFeature(facts({ flags: { wake: 'timer' }, record, worker: stale })), 'send').reason, 'escalation');
+});
+
+test('opencode: mail that Orca never delivered to an OpenCode tab gets the resume send with --mail and the mail line (fix 7)', () => {
+  const idle = { state: 'idle', detail: [] };
+  const busy = { state: 'busy', detail: ['Orca: worker ready, liveness live, activity working.'] };
+  const child = { active: true, detail: [OC_CHILD_LINE] };
+  const record = recordWith({ agent: 'opencode' });
+  // Without the mail these wait: no wake, an escalation with an active subagent, and a busy tab.
+  const cases = [
+    { flags: {}, worker: idle },
+    { flags: { wake: 'escalation', dispatch: 'disp-1' }, worker: { ...idle, child } },
+    { flags: {}, worker: busy },
+  ];
+  for (const { flags, worker } of cases) {
+    const label = JSON.stringify({ flags, state: worker.state });
+    assertAction(decideFeature(facts({ flags, record, worker })), 'wait');
+    const send = assertAction(decideFeature(facts({ flags, record, worker: { ...worker, mail: STUCK_MAIL } })), 'send');
+    assert.deepEqual([send.reason, send.mail, send.run.at(-1)], ['escalation', 1, '--mail'], label);
+    assert.match(send.say, /^1 message to the Phase 1 tab of demo is undelivered\./, label);
+  }
+
+  // Through the steps: next reads the inbox of the idle tab, and send --mail names the mail in the text.
+  const root = makeProject();
+  try {
+    gitIn(root, ['switch', '-q', '-c', 'feat/demo']);
+    writeRecord(root, 'demo', recordWith({ agent: 'opencode', startedAt: ago(60 * MINUTE).toISOString() }).record);
+    const inbox = envelope({ messages: [mailRow()], count: 1 });
+    const fake = fakeRunner({ status: RUNNING, 'worker-show': idleShow(root), inbox, send: envelope({ message: { id: 'msg_1' } }) });
+    const json = assertAction(orcaStep(root, ['next', '--feature', 'demo', '--wake', 'worker_done', '--dispatch', 'helper-1'], { runner: fake.runner }).json, 'send');
+    assert.equal(json.run, lineOf(root, ['send', '--feature', 'demo', '--reason', 'escalation', '--mail']));
+    assert.ok(fake.orca().some((args) => args[1] === 'inbox'));
+    const sent = orcaStep(root, ['send', '--feature', 'demo', '--reason', 'escalation', '--mail'], { runner: fake.runner }).json;
+    assert.deepEqual([sent.ok, sent.mail], [true, ['msg_a']]);
+    assert.match(fake.orca().at(-1).join('\n'), /You have unread orchestration mail: 1 message that Orca has not delivered to you\./);
+    assert.deepEqual(readRecord(root, 'demo').record.active.mailNamed, ['msg_a']);
+  } finally {
+    removeFixture(root);
+  }
 });

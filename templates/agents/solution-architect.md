@@ -1,7 +1,7 @@
 ---
 name: solution-architect
 description: Creates technical implementation plans from requirements. Use when starting a new feature or need architectural guidance.
-tools: Read, Glob, Grep, Write, WebSearch
+tools: Read, Glob, Grep, Write, Edit, WebSearch
 model: opus
 effort: high
 color: white

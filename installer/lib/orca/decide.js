@@ -13,11 +13,11 @@
 // before a fresh run goes on with changes that no tab of the run owns, and
 // F12 answers a stop request. The active rules A1 to A6 check the done
 // proof of each stage, and they turn an escalation, an exit, a loss, and a
-// broken circuit into a send, an ask, or a stop. An idle dsh or Antigravity
-// tab whose subagent still writes waits (fix 2): the child-activity fact of
-// dsh.js or antigravity.js comes in on the worker. A dsh or Antigravity tab
-// with mail that Orca never delivered gets the resume text with a mail line,
-// idle or busy (fix 7),
+// broken circuit into a send, an ask, or a stop. An idle dsh, Antigravity,
+// or OpenCode tab whose subagent still writes waits (fix 2): the
+// child-activity fact of dsh.js, antigravity.js, or opencode.js comes in on
+// the worker. A tab of one of those harnesses with mail that Orca never
+// delivered gets the resume text with a mail line, idle or busy (fix 7),
 // and every wait names a backstop timer for the coordinator, whose lost wakes
 // `next` reads from the mailbox of the Run. A busy tab whose agent has sent
 // no status for STALE_TURN_MS gets the resume text too (fix 8): its turn
@@ -50,8 +50,11 @@
 // its merge, also when its group drops to one feature.
 
 import {
+  CHAT_WORKER_PREFIX,
+  surfaceOf,
   NUMBER_SETTINGS,
   agentLaunch,
+  agentPrefs,
   fillStepTokens,
   harnessOfTab,
   isAdvancedPhase,
@@ -77,11 +80,13 @@ export const ESCALATION_CAP = 1;
 
 /**
  * Fix 2: the harnesses whose delegate call returns at once and ends the turn, so the worker waits for the
- * subagent result as a new turn. dsh (`subagent`) and Antigravity (`invoke_subagent`) both work this way.
+ * subagent result as a new turn. dsh (`subagent`), Antigravity (`invoke_subagent`), and OpenCode
+ * (`subagent`, which returns the session id of the child at once: live check L4) all work this way.
  * Rule A4 reads the child-activity fact and the undelivered mail of a tab whose harness is one of these
- * only. A tab of an agent variant counts by the harness of the variant (harnessOfTab()).
+ * only. A tab of an agent variant counts by the harness of the variant (harnessOfTab()). steps.js maps each
+ * id to its fact (CHILD_FACTS), so an id here with no fact there reads no fact.
  */
-export const CHILD_WAIT_AGENTS = Object.freeze(['dsh', 'antigravity']);
+export const CHILD_WAIT_AGENTS = Object.freeze(['dsh', 'antigravity', 'opencode']);
 
 /**
  * @param {Record<string, any> | null | undefined} active
@@ -198,6 +203,7 @@ const MAX_SUMMARY_LINES = 10;
  * @property {{ fresh: boolean, wake: string | null, dispatch: string | null, stopReason?: string | null, stop?: boolean, acceptDirty?: boolean, mailWakes?: import('./exec.js').MailWake[] }} flags
  *   `mailWakes` (fix 7): the wakes that Orca never delivered to the coordinator, read on a timer wake or a fresh call.
  * @property {string | null} terminalHandle The `ORCA_TERMINAL_HANDLE` value.
+ * @property {string | null} [agentSession] The `ORCA_AGENT_SESSION_ID` value. Absent reads as null.
  * @property {import('./read.js').OrcaConfigRead} config
  * @property {string[]} harnesses The installed harness ids.
  * @property {GitFacts} git
@@ -213,8 +219,13 @@ const MAX_SUMMARY_LINES = 10;
  * @property {WorkerState} state
  * @property {string[]} detail
  * @property {string | null} [terminal]
- * @property {{ active: boolean, detail: string[] }} [child] The child-activity fact of dsh.js or antigravity.js
- *   (fix 2). steps.js reads it only for an idle tab of a CHILD_WAIT_AGENTS agent that rule A4 judges (wantsChildFact).
+ * @property {'chat' | 'terminal' | null} [surface] The surface of the tab (chat-tabs Decision 4): surfaceOf() of the
+ *   shown terminal, else the `surface` of the record, for a run whose read named no terminal.
+ * @property {boolean} [sender] The `--dispatch` value of the wake names this tab (senderMatches()): its dispatch id,
+ *   its record terminal, or its shown terminal. steps.js then sets `flags.dispatch` to its dispatch id.
+ * @property {{ active: boolean, detail: string[] }} [child] The child-activity fact of dsh.js, antigravity.js,
+ *   or opencode.js (fix 2). steps.js reads it only for an idle tab of a CHILD_WAIT_AGENTS agent that rule A4
+ *   judges (wantsChildFact).
  * @property {{ messages: { id: string }[], detail: string[] }} [mail] The undelivered mail of the tab (fix 7), from
  *   exec.js undeliveredMail(). steps.js reads it only for an idle or busy tab of a CHILD_WAIT_AGENTS agent
  *   (wantsPendingMail).
@@ -436,6 +447,35 @@ export function lastPhaseAgentOf(stages, docs) {
 }
 
 /**
+ * The kind of the tab that runs the coordinator (chat-tabs P1). Pure. A chat worker carries both variables,
+ * so the worker check comes first.
+ *
+ *   chat-worker  ORCA_TERMINAL_HANDLE starts with `structworker_`
+ *   terminal     ORCA_TERMINAL_HANDLE set
+ *   chat         ORCA_AGENT_SESSION_ID set, no terminal handle
+ *   none         neither
+ *
+ * @param {{ terminalHandle?: string | null, agentSession?: string | null }} facts
+ * @returns {'chat-worker' | 'terminal' | 'chat' | 'none'}
+ */
+export function tabKindOf({ terminalHandle, agentSession }) {
+  if (terminalHandle && terminalHandle.startsWith(CHAT_WORKER_PREFIX)) return 'chat-worker';
+  if (terminalHandle) return 'terminal';
+  if (agentSession) return 'chat';
+  return 'none';
+}
+
+const NOT_ORCA_TAB_SAY = 'This run needs an Orca agent tab: a terminal tab or a chat tab.';
+const NOT_ORCA_TAB_DETAIL = [
+  'ORCA_TERMINAL_HANDLE and ORCA_AGENT_SESSION_ID are both unset, so this shell is not an Orca terminal tab and not an Orca chat tab.',
+];
+const WORKER_TAB_SAY = 'This tab is a worker tab of an Orca run, not an agent tab of your own.';
+const WORKER_TAB_DETAIL = [
+  'ORCA_TERMINAL_HANDLE names a chat worker (structworker_), so a run started here would nest inside a worker.',
+];
+const WORKER_TAB_FIX = 'Open your own agent tab in Orca, a terminal tab or a chat tab,';
+
+/**
  * @param {string} reason
  * @param {string} say
  * @param {string[]} detail
@@ -581,14 +621,21 @@ function recordStop(notes, runs, command, extra = {}) {
 export function setupStop(facts) {
   const { feature, config, git, docs } = facts;
 
+  const kind = tabKindOf(facts);
+
   // F1
-  if (!facts.terminalHandle) {
+  if (kind === 'none') {
     return stop(
       'not-orca-tab',
-      'This run needs an Orca agent tab.',
-      ['ORCA_TERMINAL_HANDLE is not set, so this shell is not an Orca terminal.'],
-      `Open an agent tab in Orca, and run /orca-feature ${feature} there.`
+      NOT_ORCA_TAB_SAY,
+      NOT_ORCA_TAB_DETAIL,
+      `Open an agent tab in Orca, a terminal tab or a chat tab, and run /orca-feature ${feature} there.`
     );
+  }
+
+  // F1a
+  if (kind === 'chat-worker') {
+    return stop('worker-tab', WORKER_TAB_SAY, WORKER_TAB_DETAIL, `${WORKER_TAB_FIX} and run /orca-feature ${feature} there.`);
   }
 
   // F2 to F4
@@ -708,9 +755,14 @@ export function harnessOf(config, agent) {
 
 /**
  * A start action names its harness and its path: `agent` (`worker-start
- * --agent <harness>`), or `command` (the launch command of the agent,
- * Decision 16). The say of the command path names the command after the
- * agent. Any other action, and the say of the agent path, stay as they are.
+ * --agent <harness>`), `command` (the launch command of the agent,
+ * Decision 16), or `launch` (chat-tabs Decision 10): an agent with no
+ * command line whose `surface` forces `chat` or `terminal` opens its tab
+ * through `orca agent launch`. The launch path also names `surface`, and
+ * its say ends with one sentence, "It opens as a chat." or "It opens in a
+ * terminal.". The say of the command path names the command after the
+ * agent. A command line wins over a forced surface. Any other action, and
+ * the say of the agent path, stay as they are.
  *
  * @param {{ config: import('./read.js').OrcaConfigRead }} facts
  * @param {Record<string, any>} action
@@ -718,9 +770,15 @@ export function harnessOf(config, agent) {
  */
 function withLaunchPath(facts, action) {
   if (action.action !== 'start') return action;
-  const launch = agentLaunch(rootOf(facts.config), action.agent);
+  const root = rootOf(facts.config);
+  const launch = agentLaunch(root, action.agent);
   const harness = launch?.harness ?? null;
   const command = launch?.command ?? null;
+  const surface = command ? null : (agentPrefs(root, action.agent)?.surface ?? null);
+  if (surface === 'chat' || surface === 'terminal') {
+    const opens = surface === 'chat' ? 'It opens as a chat.' : 'It opens in a terminal.';
+    return { ...action, harness, say: `${action.say} ${opens}`, path: 'launch', surface, command: null };
+  }
   if (!command) return { ...action, harness, path: 'agent', command: null };
   const named = ` on ${action.agent}`;
   const at = action.say.indexOf(named);
@@ -1338,6 +1396,42 @@ function sendAction(facts, active, reason, open, say, mail = 0) {
   };
 }
 
+/** The prefix of the mailbox address of one dispatch (`dispatch:<id>`), as a wake can name its sender (chat-tabs CT2). */
+const DISPATCH_PREFIX = 'dispatch:';
+
+/**
+ * The sender of a wake, from its `--dispatch` value (chat-tabs Decision 6): the value with a leading
+ * `dispatch:` stripped, so `dispatch:<id>` acts as `<id>`. Any other value stays as it is, such as the
+ * `structworker_` handle that the mail of a chat worker names. A bare `dispatch:` stays too, so it names
+ * no tab. Null for no value, and the call then judges every tab, as before. Pure.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+export function senderOf(value) {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  return value.startsWith(DISPATCH_PREFIX) && value.length > DISPATCH_PREFIX.length ? value.slice(DISPATCH_PREFIX.length) : value;
+}
+
+/**
+ * Whether the sender of a wake names this tab (chat-tabs Decision 6): its dispatch id, the terminal that its
+ * record holds (the command path), or the terminal that `worker-show` shows for it. The banner of a chat
+ * worker's mail names its `structworker_` handle as the sender, so a coordinator can pass that handle. An
+ * unknown value names no tab. Pure.
+ *
+ * @param {unknown} value The `--dispatch` value, read through senderOf().
+ * @param {Record<string, any> | null | undefined} active
+ * @param {string | null | undefined} terminal The shown terminal of the tab.
+ * @returns {boolean}
+ */
+export function senderMatches(value, active, terminal) {
+  const sender = senderOf(value);
+  if (sender === null || !active) return false;
+  if (sender === active.dispatchId) return true;
+  if (typeof active.terminal === 'string' && active.terminal.length > 0 && sender === active.terminal) return true;
+  return typeof terminal === 'string' && terminal.length > 0 && sender === terminal;
+}
+
 /**
  * @param {FeatureFacts['flags']} flags
  * @param {Record<string, any>} active
@@ -1491,9 +1585,9 @@ function staleTurnAction(facts, active, worker) {
 /**
  * Whether the escalation wake for this tab says that its turn ended on an
  * error (`--stop-reason errored`, from the `stopReason` of the Orca message).
- * A dsh or Antigravity tab in that state does not resume on its own when its
- * subagent reports, so rule A4 sends it the resume text in place of the
- * child wait.
+ * A tab of a CHILD_WAIT_AGENTS harness in that state does not resume on its
+ * own when its subagent reports, so rule A4 sends it the resume text in
+ * place of the child wait.
  *
  * @param {FeatureFacts['flags']} flags
  * @param {Record<string, any>} active
@@ -1510,8 +1604,9 @@ function erroredFor(flags, active) {
  * harness is a CHILD_WAIT_AGENTS id only, on an escalation wake for that tab
  * or on a fresh call. The harness of a tab of an agent variant is the
  * harness of the variant (harnessOfTab()). steps.js asks this before it
- * reads the dsh home or the Antigravity data folder, so no other path reads
- * a file. A stop request needs no fact: rule F12 runs first.
+ * reads the dsh home, the Antigravity data folder, or the OpenCode store, so
+ * no other path reads a file. A stop request needs no fact: rule F12 runs
+ * first.
  *
  * @param {FeatureFacts['flags']} flags
  * @param {Record<string, any> | null | undefined} active
@@ -1530,12 +1625,13 @@ export function wantsChildFact(flags, active, worker, config = null) {
 
 /**
  * Rule A4 reads the undelivered mail (fix 7) of a tab whose harness is a
- * CHILD_WAIT_AGENTS id, idle or busy, on every call. A dsh or Antigravity
- * lead that started a helper through Orca and ended its turn waits for the
- * report of the helper, and Orca holds that report until the next turn of
- * the lead, which never comes. Orca can show such a tab as busy. Only such a
- * tab reads its mail: the delegate term of every other harness returns in
- * the same turn. A stop request needs no fact: rule F12 runs first.
+ * CHILD_WAIT_AGENTS id, idle or busy, on every call. A dsh, Antigravity, or
+ * OpenCode lead that started a helper through Orca and ended its turn waits
+ * for the report of the helper, and Orca holds that report until the next
+ * turn of the lead, which never comes. Orca can show such a tab as busy.
+ * Only such a tab reads its mail: the delegate term of every other harness
+ * returns in the same turn. A stop request needs no fact: rule F12 runs
+ * first.
  *
  * @param {FeatureFacts['flags']} flags
  * @param {Record<string, any> | null | undefined} active
@@ -1617,10 +1713,10 @@ export function sendCounts(active, reason, open) {
 }
 
 /**
- * Rule A4, fix 2: an idle dsh or Antigravity tab with open work whose
- * subagent still writes. The harness brings the result of the subagent in
- * as a new turn, so the run sends nothing and counts no escalation. The tab
- * reports when its work is done.
+ * Rule A4, fix 2: an idle dsh, Antigravity, or OpenCode tab with open work
+ * whose subagent still writes. The harness brings the result of the
+ * subagent in as a new turn, so the run sends nothing and counts no
+ * escalation. The tab reports when its work is done.
  *
  * @param {FeatureFacts} facts
  * @param {Record<string, any>} active
@@ -1885,16 +1981,17 @@ function activeRule(facts) {
       detail: [...worker.detail, `Orca: the worker_done message ${reported[0].id} reached the Run and never reached this tab.`],
     };
   }
+  // A chat worker names its handle as a chat, never as a terminal (chat-tabs P2).
   const where = [
     `dispatch ${active.dispatchId}`,
-    ...(typeof worker.terminal === 'string' && worker.terminal ? [`terminal ${worker.terminal}`] : []),
+    ...(typeof worker.terminal === 'string' && worker.terminal ? [`${surfaceOf(worker.terminal) === 'chat' ? 'chat' : 'terminal'} ${worker.terminal}`] : []),
   ].join(', ');
 
   switch (worker.state) {
     case 'busy':
       // Fix 13: a busy tab that asked a question with no answer waits on the coordinator. Show the question.
       if (openQuestionsOf(worker) > 0) return questionAction(facts, active, worker);
-      // Fix 7: a dsh or Antigravity tab that Orca shows as busy, with mail that it never got, gets the send.
+      // Fix 7: a dsh, Antigravity, or OpenCode tab that Orca shows as busy, with mail that it never got, gets the send.
       if (pendingMailOf(worker) > 0) return pendingMailAction(facts, active, worker);
       // Fix 8: a turn that ended with no Stop hook (an interrupt) shows as busy for ever. It is idle.
       // Fix 9: unless it asked a question that has no answer yet: it waits on the coordinator.
@@ -1993,7 +2090,7 @@ function activeRule(facts) {
       const escalated = escalatedFor(facts.flags, active);
       if (!judgedFor(facts.flags, active) && !facts.flags.fresh) return waitAction(facts, active);
       const check = doneCheck(feature, facts.docs, active);
-      // Fix 2: a dsh or Antigravity tab with open work whose subagent still writes waits on that subagent.
+      // Fix 2: a dsh, Antigravity, or OpenCode tab with open work whose subagent still writes waits on that subagent.
       // Not when the escalation says the turn ended on an error: the result of the subagent does not
       // restart a turn that failed, and Orca reports no later idle turn, so the run would wait forever.
       if (check?.pass === false && childWaits(active, facts.config) && worker.child?.active === true && !erroredFor(facts.flags, active)) {
@@ -2904,6 +3001,7 @@ export function decideFeature(facts) {
  * @property {string} epic
  * @property {FeatureFacts['flags']} flags
  * @property {string | null} terminalHandle
+ * @property {string | null} [agentSession] The `ORCA_AGENT_SESSION_ID` value. Absent reads as null.
  * @property {import('./read.js').OrcaConfigRead} config
  * @property {string[]} harnesses
  * @property {EpicGitFacts} git
@@ -3032,6 +3130,7 @@ function laneFacts(facts, entry, mode = 'main') {
     feature: entry.path,
     flags: facts.flags,
     terminalHandle: facts.terminalHandle,
+    agentSession: facts.agentSession ?? null,
     config: facts.config,
     harnesses: facts.harnesses,
     git: {
@@ -3067,6 +3166,7 @@ function epicTabFacts(facts) {
     feature: facts.epic,
     flags: facts.flags,
     terminalHandle: facts.terminalHandle,
+    agentSession: facts.agentSession ?? null,
     config: facts.config,
     harnesses: facts.harnesses,
     git: {
@@ -3164,14 +3264,21 @@ export function epicSetupStop(facts) {
   const { epic, epicDocs } = facts;
   const dir = `docs/features/${epic}`;
 
+  const kind = tabKindOf(facts);
+
   // E1
-  if (!facts.terminalHandle) {
+  if (kind === 'none') {
     return stop(
       'not-orca-tab',
-      'This run needs an Orca agent tab.',
-      ['ORCA_TERMINAL_HANDLE is not set, so this shell is not an Orca terminal.'],
-      `Open an agent tab in Orca, and run /orca-epic ${epic} there.`
+      NOT_ORCA_TAB_SAY,
+      NOT_ORCA_TAB_DETAIL,
+      `Open an agent tab in Orca, a terminal tab or a chat tab, and run /orca-epic ${epic} there.`
     );
+  }
+
+  // E1a
+  if (kind === 'chat-worker') {
+    return stop('worker-tab', WORKER_TAB_SAY, WORKER_TAB_DETAIL, `${WORKER_TAB_FIX} and run /orca-epic ${epic} there.`);
   }
 
   // E2 to E4

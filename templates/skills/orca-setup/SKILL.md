@@ -42,8 +42,10 @@ When the command exits with a code that is not 0, end the run, and show the outp
 The object holds these fields:
 
 - `orca`: `found`, `running`, `detail`.
-- `harnesses`: each installed harness, with `id`, `command`, `onPath`, and `usable`.
-- `variants`: each agent variant of `agents` in `.beast-mode/orca.json` (a name that runs one of the harnesses with its own command line), with `name`, `harness`, `launch` (its launch command, or null), `command` (the binary that PATH must hold), `installed`, `onPath`, and `usable`.
+- `orcaSettings`: the Orca app settings that name the surface of each agent. It holds `state` (`read`, `none`, `no-sqlite`, or `unreadable`), `file`, `defaultSurface`, `chatProviders`, and `detail` (a list of lines).
+- `harnesses`: each installed harness, with `id`, `command`, `onPath`, `usable`, `surface`, `surfaceFrom`, `chat`, and a `hint` when one applies. `surface` is `chat`, `terminal`, or `unknown`. `surfaceFrom` is `command` (a launch command forces a terminal), `orca.json` (the `surface` key of `agents.<id>` names it, `chat` or `terminal`), `orca-setting` (the Orca setting names the surface), or `unknown`. A launch command wins over `agents.<id>.surface`, and that key wins over the Orca setting. `chat` is true when the agent has no launch command, so it can run as a chat. `model` and `effort` are the strings of `agents.<id>`, or null when the key is absent or refused (a bad shape, a dsh agent, a launch command, or an effort with no valid model).
+- `variants`: each agent variant of `agents` in `.beast-mode/orca.json` (a name that runs one of the harnesses with its own command line), with `name`, `harness`, `launch` (its launch command, or null), `command` (the binary that PATH must hold), `installed`, `onPath`, `usable`, `surface`, `surfaceFrom`, `chat`, `model`, `effort` (the same five fields as a harness), and a `hint` when one applies.
+- `dshChat`: null when no dsh harness is installed. Else `homes` (each dsh home that a chat can use, with `home`, `source` as `orca-settings`, `environment`, or `default`, and `bundle` as `present`, `no-profile`, `no-bundle`, or `unreadable`), `ready` (true when a home holds the bundle in its `acp` profile), and a `hint` when no home holds it and a dsh agent runs as a chat or only the official dsh is on PATH.
 - `usable`: the agent names that you may offer: the usable built-in ids, then the usable variant names.
 - `config`: `file`, `state`, `problems`, `hasOrchestration`, `orchestration`, `resolved`, `launchTable`.
 - `suggested`: `stages` and `source`.
@@ -56,7 +58,7 @@ The object holds these fields:
 Check these in order. On the first one that applies, show the text, and end the run. Offer no write.
 
 1. **No Orca CLI** (`orca.found` is false): show each line of `orca.detail`. Tell the user to install Orca and to run `/orca-setup` again.
-2. **No usable harness** (`usable` is empty): list each harness of `harnesses` with its `command` and its `onPath` value. Tell the user to install a harness with `beast-mode install <harness>`, and to put its command on `PATH`. Then end the run.
+2. **No usable harness** (`usable` is empty): list each harness of `harnesses` with its `command`, its `onPath` value, and its `hint` when it has one. Tell the user to install a harness with `beast-mode install <harness>`, and to put its command on `PATH`. Then end the run.
 3. **An invalid file** (`config.state` is `invalid`): show `config.file` and each entry of `config.problems`, as its `code` and its `at` path. Tell the user to fix the file or to delete it, and to run `/orca-setup` again. The writer refuses an invalid file, so do not try to write over it.
 
 An Orca app that does not run (`orca.running` is false) is not a stop. Show a warning line: the settings are written now, and a run needs the app.
@@ -71,8 +73,9 @@ ORCA SETUP
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Settings file: <config.file> (<config.state>)
 Usable agents: <usable, with commas>
-Commands: <each harness id with its command, such as claude=claude, dsh=dsh-personal, antigravity=agy>
-Variants: <each variant with its harness and launch, such as claude-opus=claude --model opus (claude), or none>
+Commands: <each harness id with its command, such as claude=claude, dsh=dsh-personal, antigravity=agy, opencode=opencode>
+Variants: <each variant with its launch, model, effort, and harness, such as claude-opus=default launch, model opus, effort high (claude), or none>
+Surfaces: <each harness id and variant name with its surface and its source in brackets, such as claude=chat (Orca setting), opencode=chat (orca.json), dsh=terminal (command)>
 Plan / Build / Advanced build / Verify / Review / Docs: <the six values>
 Commit: <phase | feature>    Concurrent: <true | false>
 Backstop timer: <n> s    Status line at most every: <n> min
@@ -80,7 +83,9 @@ Step round cap: <n>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
-Take each command from `harnesses[].command`. It is the first word of the launch command of the agent in `config.agents`, else the binary of the harness. Take each variant from `variants`, with its `launch`, else the words `default launch`, and its `harness`. A launch command of `orca.json` starts the tab of that agent. Ask no question about commands or variants: the user edits `agents` by hand, or the command of a built-in agent in the launch settings.
+Take each command from `harnesses[].command`. It is the first word of the launch command of the agent in `config.agents`, else the binary that Orca starts for the agent (`dsh-tui` for dsh), else the binary of the harness. Under the block, show the `hint` of each harness and variant that has one, as it is. Take each variant from `variants`, with its `launch`, else the words `default launch`, then `model <model>` and `effort <effort>` for each one that is not null, and its `harness`. A launch command of `orca.json` starts the tab of that agent. Ask no question about commands or variants: the user edits `agents` by hand, or the command of a built-in agent in the launch settings.
+
+Take each surface from `surface` of `harnesses` and `variants`, and name its source from `surfaceFrom`: `command` is `command`, `orca.json` is `orca.json`, `orca-setting` is `Orca setting`, and `unknown` is `unknown`. Under the block, show `dshChat.hint` as it is, when `dshChat` holds one. When `orcaSettings.state` is not `read` and not `none`, show each line of `orcaSettings.detail`: the surface of an agent is then `unknown`.
 
 Take the six values from `config.resolved.stages`, the commit value from `config.resolved.commit`, and the concurrent value from `config.resolved.concurrent`, when `config.hasOrchestration` is true. Else take the stages from `suggested.stages` and say where they come from: `suggested.source` is `launch-table` (the nine-button table of the launch settings) or `defaults`. Name the commit value as `phase` and the concurrent value as `true`, the defaults.
 
@@ -147,7 +152,7 @@ Show each candidate as one step line with three parts:
 |---|---|
 | Point (`after`) | `phase`, `feature`, or `epic`. A review of one feature fits `feature`. A review of an epic fits `epic`. A check of one phase fits `phase`. |
 | Command | Starts with `/`, one line, 1 to 200 characters. Put tokens in it: `{feature}` and `{phase}` after a phase, `{feature}` after a feature, `{epic}` after the epic. No other token is valid. |
-| Agent | `claude`, `dsh`, `antigravity`, or a variant name. Use a name from `usable`. Recommend the Review agent of call 1. |
+| Agent | `claude`, `dsh`, `antigravity`, `opencode`, or a variant name. Use a name from `usable`. Recommend the Review agent of call 1. |
 
 Example: `{ "after": "feature", "command": "/review-ux {feature}", "agent": "claude" }`.
 
@@ -206,4 +211,7 @@ Stop when the user ends the run, when a stop of step 2 applies, or after the res
 - Offer only usable names. A usable built-in id is an installed harness whose command is on `PATH`. A usable variant is a variant whose harness is installed and whose binary is on `PATH`. The worker tab needs the Beast Mode files of its harness, and the CLI must start.
 - The writer keeps unknown keys and their order, and it never changes `agents`, so the launch settings of the Orca panel and this command share the file. A stage that names a variant that `agents` does not define is refused.
 - `implementAdvanced`, `verify`, and `docs` follow `implement` when the file names no value. A changed Build answer therefore opens no surprise verify tab.
+- The surface of an agent follows the Orca setting (Settings > Agents, Chat or CLI), unless `agents.<id>.surface` (`chat` or `terminal`) names it. A launch command in `agents` forces a terminal tab. This command changes neither the Orca setting nor `agents`.
+- `surface`, `model`, and `effort` are hand edits of `agents`, like `command` and `args`. This command only shows them.
+- A dsh chat runs `dsh --profile acp`, so the `acp` profile of its home needs the Beast Mode bundle. A wrapper home (a launcher script of your own) does not apply to a chat.
 - Use only the neutral terms of `.beast-mode/harness.md`. Name no tool of a harness.

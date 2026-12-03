@@ -828,6 +828,9 @@ test('lanes: a feature step runs in each lane, with the epic flags in its step l
 // The steps, over a temporary git project with a fake Orca
 // ---------------------------------------------------------------------------
 
+const ENV_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-orca-steps-home-'));
+process.on('exit', () => fs.rmSync(ENV_HOME, { recursive: true, force: true }));
+
 /**
  * @param {Record<string, string | undefined>} [extra]
  * @returns {Record<string, string | undefined>}
@@ -841,10 +844,18 @@ function testEnv(extra = {}) {
     ORCA_TERMINAL_HANDLE: 'term-test',
     ORCA_CLI_COMMAND: FAKE_ORCA,
     WSL_DISTRO_NAME: '', // host-independent: a WSL test host must not translate spec paths (issue #10)
+    // Phase 3: a step reads the Orca settings and the dsh home from the environment, so the home folders are empty
+    // temporary ones, and no test reads a file of the host.
+    HOME: ENV_HOME,
+    XDG_CONFIG_HOME: path.join(ENV_HOME, '.config'),
     ...extra,
   };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) {
     delete env[key];
+  }
+  // The Orca user data path and the Orca session of the shell that runs the suite never reach a step, unless the test passes them.
+  for (const key of ['ORCA_USER_DATA_PATH', 'ORCA_AGENT_SESSION_ID']) {
+    if (typeof extra[key] !== 'string') delete env[key];
   }
   return env;
 }

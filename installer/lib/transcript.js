@@ -41,7 +41,11 @@ export const SUMMARY_TITLE = '📜 BEAST MODE SESSION TRANSCRIPT';
 /** The agent label of a step of the named session. */
 export const MAIN_LABEL = 'main';
 
-/** The length of the agent label of a subagent. */
+/**
+ * The length of the agent label of a subagent, while no other subagent of the
+ * transcript starts with the same 8 characters. agentLabels() lengthens a
+ * label that clashes.
+ */
 const LABEL_LENGTH = 8;
 
 /** The mark at the end of a cut text. */
@@ -86,7 +90,7 @@ export const NO_SESSION_NOTE = 'No session log of this project was found.';
  * @property {number} n The step number, from 1.
  * @property {string | null} at ISO 8601, or null.
  * @property {string} agent The id of the agent of the step.
- * @property {string} label "main" for the named session, or the first 8 characters of the agent id.
+ * @property {string} label "main" for the named session, or the agentLabels() prefix of the agent id.
  * @property {RawStep['kind']} kind
  * @property {string | null} tool
  * @property {string | null} file Relative to the project root when the file sits inside it.
@@ -383,15 +387,51 @@ export function relativeFile(file, roots) {
 }
 
 /**
- * The agent label of one agent: "main" for the named session, and the first
- * 8 characters of the id for a subagent.
+ * The length of the start that two texts share.
  *
- * @param {number} agentIndex
- * @param {string} id
- * @returns {string}
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
  */
-function agentLabel(agentIndex, id) {
-  return agentIndex === 0 ? MAIN_LABEL : id.slice(0, LABEL_LENGTH);
+function sharedLength(a, b) {
+  const end = Math.min(a.length, b.length);
+  let length = 0;
+  while (length < end && a[length] === b[length]) length += 1;
+  return length;
+}
+
+/**
+ * The agent label of each agent of one transcript, in agent order. The named
+ * session is "main". A subagent takes the first 8 characters of its id. When
+ * the ids of two or more subagents share those 8 characters, each of those
+ * subagents takes the shortest prefix of its id that no other subagent id
+ * starts with, or its whole id when every prefix is shared. A label that no
+ * other subagent shares keeps its 8 characters, so a clash changes no other
+ * label. Two equal ids are one subagent, and they take one label.
+ *
+ * The step lines and the Agent lines both read this list, so one subagent
+ * carries one label in the whole file.
+ *
+ * @param {string[]} ids The agent ids, the named session first.
+ * @returns {string[]}
+ */
+export function agentLabels(ids) {
+  // In sorted order, the other id that shares the longest start with an id
+  // is one of its two neighbors, so one pass finds every longest start.
+  const sorted = [...new Set(ids.slice(1))].sort();
+  /** @type {Map<string, number>} */
+  const shared = new Map();
+  sorted.forEach((id, index) => {
+    const before = index > 0 ? sharedLength(id, sorted[index - 1]) : 0;
+    const after = index + 1 < sorted.length ? sharedLength(id, sorted[index + 1]) : 0;
+    shared.set(id, Math.max(before, after));
+  });
+
+  return ids.map((id, index) => {
+    if (index === 0) return MAIN_LABEL;
+    const longest = shared.get(id) ?? 0;
+    return id.slice(0, longest < LABEL_LENGTH ? LABEL_LENGTH : longest + 1);
+  });
 }
 
 /**
@@ -405,6 +445,7 @@ function agentLabel(agentIndex, id) {
  */
 export function buildTranscript(raw, { harness, projectRoot }) {
   const roots = projectRoots(projectRoot);
+  const labels = agentLabels(raw.agents.map((agent) => agent.id));
   /** @type {(number | null)[]} */
   const firstSteps = raw.agents.map(() => null);
   const stepCounts = raw.agents.map(() => 0);
@@ -424,7 +465,7 @@ export function buildTranscript(raw, { harness, projectRoot }) {
       n,
       at: step.at,
       agent: agent.id,
-      label: agentLabel(agentIndex, agent.id),
+      label: labels[agentIndex],
       kind: step.kind,
       tool: step.tool,
       file: step.file === null ? null : relativeFile(step.file, roots),
@@ -442,7 +483,7 @@ export function buildTranscript(raw, { harness, projectRoot }) {
     writtenAt: raw.writtenAt,
     agents: raw.agents.map((agent, index) => ({
       id: agent.id,
-      label: agentLabel(index, agent.id),
+      label: labels[index],
       steps: stepCounts[index],
       firstStep: firstSteps[index],
     })),

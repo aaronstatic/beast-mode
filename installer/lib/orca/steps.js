@@ -39,6 +39,7 @@ import {
   HANDOFF_REL,
   NO_KEYS,
   agentLaunch,
+  agentPrefs,
   appendHumanTests,
   checkEpicName,
   checkFeaturePath,
@@ -49,6 +50,7 @@ import {
   inboxLine,
   inboxTime,
   insertInboxLine,
+  isChatAddress,
   isPhaseComplete,
   isPhaseNumber,
   laneBranchOf,
@@ -72,6 +74,7 @@ import {
   stepPoint,
   stepSpecName,
   stepVerdictName,
+  surfaceOf,
   verifyBriefName,
   verifySpecName,
   writeEpicRecord,
@@ -100,7 +103,10 @@ import {
   reviewSubject,
   runBranchOf,
   sendCounts,
+  senderMatches,
+  senderOf,
   setupStop,
+  tabKindOf,
   COORDINATOR_MAIL_MS,
   TIMER_WAKE,
   UNDELIVERED_MAIL_MS,
@@ -110,6 +116,7 @@ import {
 } from './decide.js';
 import { antigravityChildFact } from './antigravity.js';
 import { dshChildFact, showWorkspace } from './dsh.js';
+import { opencodeChildFact } from './opencode.js';
 import {
   SEND_REASONS,
   conductorTitleOf,
@@ -137,6 +144,7 @@ import {
   defaultRunner,
   gitCalls,
   laneSelector,
+  launchOutcomeOf,
   normalizeWorker,
   openQuestions,
   turnQuietMs,
@@ -188,6 +196,16 @@ export const SUBMIT_MAX_ENTERS = Math.floor(SUBMIT_WINDOW_MS / SUBMIT_DELAY_MS);
 
 /** The say line of a submit loop that saw no turn start. */
 export const SUBMIT_UNCONFIRMED_SAY = 'dsh did not confirm the prompt. Press Enter in the tab if the prompt is still a draft.';
+
+/**
+ * The say line of a chat worker whose receipt state is not `ready` (chat-tabs R8, A4). A chat gets its task as a
+ * turn, so the step presses nothing, and the line asks for no key press.
+ */
+export const CHAT_UNCONFIRMED_SAY =
+  'Orca did not confirm that the chat took the task. Orca hands the task over when the agent is ready, so do not start the stage again.';
+
+/** The code of a terminal verb that orcaCall() refuses on the address of a chat (chat-tabs Decision 5). */
+export const CHAT_ADDRESS_CODE = 'chat-address';
 
 /** The `--kind` values of `note`, and the inbox kind of each (section 12 rule 2). */
 export const NOTE_KINDS = {
@@ -294,13 +312,43 @@ export function renderAction(action, cli) {
 }
 
 /**
- * Run one built Orca call through exec.js.
+ * The refusal of a `terminal` verb whose `--terminal` value is the address
+ * of an Orca chat (chat-tabs Decision 5, A4): a chat worker or a chat
+ * session takes no terminal verb, and Orca refuses one
+ * (`terminal_unsupported_for_agent_session`). The answer is `failed` with
+ * the code `chat-address` and one detail line. Null for any other call.
+ * Pure.
+ *
+ * @param {string[]} args The arguments of one Orca call.
+ * @returns {OrcaAnswer | null}
+ */
+export function chatAddressRefusal(args) {
+  if (args[0] !== 'terminal') return null;
+  const at = args.indexOf('--terminal');
+  const target = at >= 0 ? args[at + 1] : undefined;
+  if (!isChatAddress(target)) return null;
+  return {
+    kind: 'failed',
+    code: CHAT_ADDRESS_CODE,
+    message: `${target} is the address of an Orca chat, and no terminal verb takes it.`,
+    data: null,
+    result: null,
+    detail: [`The step ran no "terminal ${args[1] ?? ''}": ${target} is the address of an Orca chat, and no terminal verb takes it.`],
+  };
+}
+
+/**
+ * Run one built Orca call through exec.js. A terminal verb on the address
+ * of a chat spawns nothing (chatAddressRefusal()): the rule holds for every
+ * caller, so no later path can send a terminal verb to a chat.
  *
  * @param {StepRun} run
  * @param {Call} spec
  * @returns {OrcaAnswer}
  */
 function orcaCall(run, spec) {
+  const refused = chatAddressRefusal(spec.args);
+  if (refused) return refused;
   const args = orcaArgsForHost(spec.args, run.env, run.platform, run.orcaHost ?? 'unknown');
   return /** @type {OrcaAnswer} */ (call(run, args === spec.args ? spec : { ...spec, args }));
 }
@@ -316,6 +364,24 @@ function orcaCall(run, spec) {
 function hostHint(run, detail) {
   const sentence = wrongHostSentence(detail, run.orcaHost ?? 'unknown');
   return sentence ? ` ${sentence}` : '';
+}
+
+/**
+ * The say sentence of a failed start of an agent that holds a `model`
+ * (chat-tabs Decision 12): empty, or a space and one sentence that names the
+ * `model` key of that agent in `.beast-mode/orca.json`. Orca checks a model
+ * and an effort against its own catalog at the start, and the installer
+ * cannot know that a model exists, so a refusal can come from the value. It
+ * never retries the start.
+ *
+ * @param {string} agent The agent name of the stage.
+ * @param {string | null | undefined} model
+ * @returns {string}
+ */
+function modelHint(agent, model) {
+  return typeof model === 'string' && model.length > 0
+    ? ` The agent "${agent}" starts with the model "${model}": if Orca refused it, change the "model" key of "agents.${agent}" in .beast-mode/orca.json.`
+    : '';
 }
 
 /**
@@ -907,17 +973,20 @@ function gatherFeatureFacts(run) {
   const { values, projectRoot, env } = run;
   const checked = checkFeaturePath(values.feature);
   const handle = env.ORCA_TERMINAL_HANDLE;
+  const session = env.ORCA_AGENT_SESSION_ID;
   return {
     feature: checked.ok ? checked.path : String(values.feature),
     flags: {
       fresh: values.fresh === true,
       wake: typeof values.wake === 'string' && values.wake ? values.wake : null,
-      dispatch: typeof values.dispatch === 'string' && values.dispatch ? values.dispatch : null,
+      // `dispatch:<id>` acts as `<id>`, and a handle stays for readWorker() to match (chat-tabs Decision 6).
+      dispatch: senderOf(values.dispatch),
       stopReason: typeof values['stop-reason'] === 'string' && values['stop-reason'] ? values['stop-reason'] : null,
       stop: values.stop === true,
       acceptDirty: values['accept-dirty'] === true,
     },
     terminalHandle: typeof handle === 'string' && handle.length > 0 ? handle : null,
+    agentSession: typeof session === 'string' && session.length > 0 ? session : null,
     config: readOrcaConfig(projectRoot),
     harnesses: installedHarnesses(projectRoot),
     git: readGitFacts(run, checked.ok ? runBranchOf(checked.path) : null),
@@ -936,17 +1005,25 @@ function gatherFeatureFacts(run) {
  * Title the tab of the conductor on a fresh call: `[PRT] orca feature <path>`
  * or `[PRT] orca epic <epic>`, so the person tells it from the `[WRK] ` worker
  * tabs. It runs once per run, on the `--fresh` call only, inside an Orca tab
- * (ORCA_TERMINAL_HANDLE), and only when Orca runs. It is a cosmetic change:
+ * (ORCA_TERMINAL_HANDLE), and only when Orca runs. The tab kind picks the
+ * call (tabKindOf): a terminal tab runs `terminal rename` on its handle, a
+ * chat tab runs `chat rename` (the CLI names the current chat, so no
+ * session flag), and any other kind runs nothing. It is a cosmetic change:
  * a failed rename never changes the action.
  *
  * @param {StepRun} run
- * @param {{ flags: { fresh: boolean }, terminalHandle: string | null, orcaStatus: { running: boolean } | null }} facts
+ * @param {{ flags: { fresh: boolean }, terminalHandle: string | null, agentSession?: string | null, orcaStatus: { running: boolean } | null }} facts
  * @param {{ epic?: string, feature?: string }} target
  * @returns {{ conductorTabTitled: boolean } | null} Null when no rename ran.
  */
 function titleConductor(run, facts, target) {
-  if (!facts.flags.fresh || !facts.terminalHandle || facts.orcaStatus?.running !== true) return null;
-  const renamed = orcaCall(run, orcaCalls.terminalRename({ terminal: facts.terminalHandle, title: conductorTitleOf(target) }));
+  if (!facts.flags.fresh || facts.orcaStatus?.running !== true) return null;
+  const kind = tabKindOf(facts);
+  const title = conductorTitleOf(target);
+  let renamed;
+  if (kind === 'terminal' && facts.terminalHandle) renamed = orcaCall(run, orcaCalls.terminalRename({ terminal: facts.terminalHandle, title }));
+  else if (kind === 'chat') renamed = orcaCall(run, orcaCalls.chatRename({ title }));
+  else return null;
   return { conductorTabTitled: renamed.kind === 'ok' };
 }
 
@@ -964,7 +1041,10 @@ function withConductorTitle(action, titled) {
 /**
  * `next`: read the facts, decide, and print one action. Writes no file.
  * The Orca reads run only after the checks that need no Orca call pass. A
- * fresh call also titles the tab of the conductor (titleConductor).
+ * fresh call also titles the tab of the conductor (titleConductor). A wake
+ * whose `--dispatch` names the tab by a handle (the `structworker_` sender
+ * of a chat worker's mail) is decided with the dispatch id of the tab
+ * (chat-tabs Decision 6).
  *
  * @param {StepRun} run
  * @returns {Record<string, any>}
@@ -977,18 +1057,57 @@ function stepNext(run) {
     if (active) {
       facts.flags.mailWakes = readLostWakes(run, facts.flags, [active]);
       facts.worker = readWorker(run, facts.flags, facts.config, active, run.projectRoot);
+      if (facts.worker.sender === true) facts.flags.dispatch = active.dispatchId;
     }
   }
   return withConductorTitle(renderAction(decideFeature(facts), run.cli), titleConductor(run, facts, { feature: facts.feature }));
 }
 
 /**
- * Read the worker of an active tab with `worker-show`. An idle dsh or
- * Antigravity tab that rule A4 judges (an escalation wake for it, or a fresh
- * call) also gets the child-activity fact (fix 2): for dsh, the session
- * folders of its workspace in the dsh home (dsh.js); for Antigravity, the
- * subagents of its conversation in the agy data folder (antigravity.js). No
- * other tab reads a file.
+ * The child-activity fact of each harness whose delegate call returns at
+ * once (fix 2, CHILD_WAIT_AGENTS of decide.js), keyed by the harness id. A
+ * harness with no entry reads no fact, so a new harness never falls through
+ * to the fact of another one. A dsh chat worker (the shown worker, or the
+ * record of a run whose read named no terminal, names the surface `chat`)
+ * reads the chat homes and no wrapper (chat-tabs P2, Decision 7).
+ *
+ * @type {Readonly<Record<string, (run: StepRun, config: import('./read.js').OrcaConfigRead, active: Record<string, any>,
+ *   workspace: string, worker: import('./decide.js').WorkerFact) => { active: boolean, detail: string[] }>>}
+ */
+const CHILD_FACTS = Object.freeze({
+  dsh: (run, config, active, workspace, worker) =>
+    dshChildFact({
+      config,
+      env: run.env,
+      platform: run.platform,
+      now: run.now(),
+      active,
+      workspace,
+      command: tabCommand(active, config),
+      chat: worker.surface === 'chat',
+    }),
+  antigravity: (run, config, active, workspace) => antigravityChildFact({ env: run.env, now: run.now(), active, workspace }),
+  opencode: (run, config, active, workspace) => opencodeChildFact({ env: run.env, now: run.now(), active, workspace }),
+});
+
+/**
+ * Read the worker of an active tab with `worker-show`. An idle dsh,
+ * Antigravity, or OpenCode tab that rule A4 judges (an escalation wake for
+ * it, or a fresh call), or a busy one whose turn reads as stale (fix 15),
+ * also gets the child-activity fact (fix 2) of its harness from CHILD_FACTS:
+ * for dsh, the session folders of its workspace in the dsh home (dsh.js);
+ * for Antigravity, the subagents of its conversation in the agy data folder
+ * (antigravity.js); for OpenCode, the subagent sessions of its session in
+ * the OpenCode store, opened read-only (opencode.js). A harness with no
+ * entry reads no fact, and no other tab reads a file.
+ *
+ * The worker carries `surface` (chat-tabs Decision 4): surfaceOf() of the
+ * terminal that `worker-show` shows, else the record value. It carries
+ * `sender` (Decision 6): the `--dispatch` value names this tab by its
+ * dispatch id, its record terminal, or its shown terminal. A tab that the
+ * wake names reads its child fact, its mail, and its questions with its
+ * own dispatch id, so a wake that names the handle of a chat worker judges
+ * that tab. The match adds no Orca call.
  *
  * @param {StepRun} run
  * @param {import('./decide.js').FeatureFacts['flags']} flags
@@ -1001,20 +1120,23 @@ function readWorker(run, flags, config, active, root) {
   const answer = orcaCall(run, orcaCalls.workerShow(active.dispatchId));
   /** @type {import('./decide.js').WorkerFact} */
   let worker = normalizeWorker(answer);
+  const sender = senderMatches(flags.dispatch, active, worker.terminal);
+  worker = { ...worker, surface: surfaceOf(worker.terminal) ?? active.surface ?? null, sender };
+  const tabFlags = sender && flags.dispatch !== active.dispatchId ? { ...flags, dispatch: active.dispatchId } : flags;
   // Fix 8: a busy tab names how long it has been quiet, so a turn that ended with no Stop hook is found.
   const quietMs = worker.state === 'busy' ? turnQuietMs(answer, run.now()) : null;
   if (quietMs !== null) worker = { ...worker, quietMs };
-  if (wantsChildFact(flags, active, worker, config)) {
-    const workspace = showWorkspace(answer) ?? (typeof active.worktree === 'string' && active.worktree ? active.worktree : root);
-    // The harness of the tab picks the fact: an agent variant reads the fact of its harness.
-    const child =
-      harnessOfTab(active, config) === 'antigravity'
-        ? antigravityChildFact({ env: run.env, now: run.now(), active, workspace })
-        : dshChildFact({ config, env: run.env, platform: run.platform, now: run.now(), active, workspace, command: tabCommand(active, config) });
-    worker = { ...worker, child };
+  if (wantsChildFact(tabFlags, active, worker, config)) {
+    // The harness of the tab picks the fact: an agent variant reads the fact of its harness. No entry, no fact.
+    const harness = harnessOfTab(active, config);
+    const readChild = typeof harness === 'string' && Object.hasOwn(CHILD_FACTS, harness) ? CHILD_FACTS[harness] : null;
+    if (readChild) {
+      const workspace = showWorkspace(answer) ?? (typeof active.worktree === 'string' && active.worktree ? active.worktree : root);
+      worker = { ...worker, child: readChild(run, config, active, workspace, worker) };
+    }
   }
-  if (wantsPendingMail(flags, active, worker, config)) worker = { ...worker, mail: readPendingMail(run, active) };
-  if (wantsOpenQuestions(flags, active, worker)) {
+  if (wantsPendingMail(tabFlags, active, worker, config)) worker = { ...worker, mail: readPendingMail(run, active) };
+  if (wantsOpenQuestions(tabFlags, active, worker)) {
     const questions = readOpenQuestions(run, active);
     if (questions.questions.length > 0) worker = { ...worker, questions };
   }
@@ -1907,7 +2029,9 @@ function startStage(run, checked, site) {
   // The agent name picks the harness that Orca starts and the launch command of the command path.
   const resolved = startLaunch(step, config, agent);
   if (resolved.refusal) return resolved.refusal;
-  const { harness, command } = resolved.launch;
+  const { harness, command, model, effort } = resolved.launch;
+  // A forced surface with no command line opens the tab through `agent launch` (chat-tabs Decision 10).
+  const forced = forcedSurfaceOf(resolved.launch);
 
   const { branch, tree } = site;
   const head = gitCall(run, gitCalls.head());
@@ -1968,17 +2092,20 @@ function startStage(run, checked, site) {
   writeRecord(run.projectRoot, feature, { ...base, active: null, failedStart: pendingStart(where, retry ? failed : null), largeChange: null });
   // The Task title is the tab title (fix 5). Only a first start passes it: a retry keeps the title of its Task.
   const title = taskTitleOf({ feature, stage, phase: phaseNumber, round: plan.verifyInfo?.round ?? null, command: plan.stepInfo?.command ?? null });
-  /** @type {CommandLaunch | null} */
+  /** @type {CommandLaunch | AgentLaunch | null} */
   let launched = null;
   let answer;
   if (command) {
     launched = commandStart(run, { command, selector: tree ? laneSelector(tree) : CURRENT_WORKTREE, specFile, retry: retry ? failed : null, title });
     answer = launched.answer;
+  } else if (forced) {
+    launched = launchStart(run, { harness, surface: forced, selector: tree ? laneSelector(tree) : CURRENT_WORKTREE, specFile, retry: retry ? failed : null, title, model, effort });
+    answer = launched.answer;
   } else if (retry) {
     const previous = /** @type {Record<string, any>} */ (failed);
     answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent: harness, placement }));
   } else {
-    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent: harness, placement, title }));
+    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent: harness, placement, title, model, effort }));
   }
 
   const result = isPlainObject(answer.result) ? answer.result : {};
@@ -1997,6 +2124,8 @@ function startStage(run, checked, site) {
       agent,
       // The harness of the agent, so a resumed run knows it when the settings no longer define a variant.
       harness,
+      // The surface of the tab (chat-tabs Decision 4): a helper, because next reads it from worker-show.
+      surface: startSurface(launched, result),
       placement: site.placement,
       ...(tree ? { worktree: tree } : {}),
       ...launch.record,
@@ -2023,8 +2152,10 @@ function startStage(run, checked, site) {
         extra: { feature, stage, phase: phaseNumber, harness, placement: site.placement, ...launch.fields, ...(tree ? { worktree: tree, branch } : {}), retry },
       });
     }
-    // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-    const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result) });
+    // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1). A chat gets no Enter (A4).
+    const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result), state: textOf(result.state) });
+    const surface = active.surface ?? surfaceOf(submitted?.terminal);
+    if (surface !== active.surface) keepSurface({ root: run.projectRoot, name: feature, epic: false }, active.dispatchId, surface);
     // The rename runs after the submit loop (fix 6). A retry opens a new tab with the `worker-` title again, so it renames too.
     const titled = renameTab(run, launched?.terminal ?? receiptTerminal(result) ?? submitted?.terminal, title);
     return withSubmit(
@@ -2034,6 +2165,7 @@ function startStage(run, checked, site) {
         phase: phaseNumber,
         agent,
         harness,
+        surface,
         placement: site.placement,
         ...launch.fields,
         ...(tree ? { worktree: tree, branch } : {}),
@@ -2062,7 +2194,7 @@ function startStage(run, checked, site) {
       extra: { feature, stage, phase: phaseNumber, harness, retry, count: entry.count, ...launch.fields },
     });
   }
-  return refusal(step, 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}`, entry.detail, {
+  return refusal(step, 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model)}`, entry.detail, {
     feature,
     stage,
     phase: phaseNumber,
@@ -2070,7 +2202,7 @@ function startStage(run, checked, site) {
     harness,
     retry,
     count: entry.count,
-    ...launch.fields,
+    ...failedFieldsOf(launch.fields),
   });
 }
 
@@ -2078,24 +2210,50 @@ function startStage(run, checked, site) {
  * The launch of the agent of a start (agentLaunch() of read.js): its
  * harness, which `worker-start --agent` names and whose rules the tab
  * follows (the submit loop of dsh, the child wait of fix 2), and its launch
- * command, which opens the tab on the command path. A valid orca.json
- * resolves the agent of every stage and every step line, so the refusal
- * `agent-unknown` only answers a name that the settings do not define.
+ * command, which opens the tab on the command path. It adds the `surface`
+ * of the agent (agentPrefs() of read.js, chat-tabs Decision 10): `orca`,
+ * or a forced `chat` or `terminal`, and its `model` and `effort`
+ * (Decision 12), each null when the agent holds none. A valid orca.json resolves the agent of
+ * every stage and every step line, so the refusal `agent-unknown` only
+ * answers a name that the settings do not define.
  *
  * @param {string} step
  * @param {import('./read.js').OrcaConfigRead} config
  * @param {string} agent An agent name: a built-in id or a variant.
- * @returns {{ refusal: null, launch: { name: string, harness: string, command: string | null } } | { refusal: Record<string, any>, launch: null }}
+ * @returns {{ refusal: null, launch: AgentStart } | { refusal: Record<string, any>, launch: null }}
  */
 function startLaunch(step, config, agent) {
-  const launch = agentLaunch(config && config.state === 'valid' ? config.config : null, agent);
-  if (launch) return { refusal: null, launch };
+  const root = config && config.state === 'valid' ? config.config : null;
+  const launch = agentLaunch(root, agent);
+  if (launch) {
+    const prefs = agentPrefs(root, agent);
+    return { refusal: null, launch: { ...launch, surface: prefs?.surface ?? 'orca', model: prefs?.model ?? null, effort: prefs?.effort ?? null } };
+  }
   return {
     refusal: refusal(step, 'agent-unknown', `The agent "${agent}" is not defined.`, [
       `.beast-mode/orca.json names "${agent}", and it is no built-in id (${AGENT_IDS.join(', ')}) and no variant of "agents".`,
     ]),
     launch: null,
   };
+}
+
+/**
+ * @typedef {{ name: string, harness: string, command: string | null, surface: 'orca' | 'chat' | 'terminal',
+ *   model: string | null, effort: string | null }} AgentStart
+ *   The launch of the agent of a start, from startLaunch().
+ */
+
+/**
+ * The surface that a start forces (chat-tabs Decision 10): `chat` or
+ * `terminal` for an agent with no command line whose `surface` names it,
+ * else null. A command line wins: it opens its own terminal on the command
+ * path, and the schema refuses `chat` with a command line.
+ *
+ * @param {AgentStart} launch
+ * @returns {'chat' | 'terminal' | null}
+ */
+function forcedSurfaceOf(launch) {
+  return !launch.command && (launch.surface === 'chat' || launch.surface === 'terminal') ? launch.surface : null;
 }
 
 /**
@@ -2171,15 +2329,138 @@ function commandStart(run, { command, selector, specFile, retry, title }) {
 }
 
 /**
+ * @typedef {Object} AgentLaunch The calls of the launch path (chat-tabs Decision 10).
+ * @property {'launch'} path
+ * @property {'chat' | 'terminal'} surface The surface that the start asked for.
+ * @property {OrcaAnswer} answer The answer of `worker-start`, or of an `agent launch` that opened no tab.
+ * @property {'chat' | 'terminal' | null} kind The kind of the tab that opened. Null when none opened.
+ * @property {string | null} terminal The address of the tab: `orca_session_id:<sessionId>` for a chat, the handle
+ *   for a terminal. Null when none opened.
+ * @property {string | null} fellBack The `receipt.detail` of a launch that Orca opened as another surface than it
+ *   preferred (launchOutcomeOf()), else null.
+ * @property {'ready' | 'ready-unconfirmed' | null} readyState For a terminal: `ready` when the `tui-idle` wait held,
+ *   else `ready-unconfirmed`. Null for a chat, which gets no wait, and when no tab opened.
+ * @property {boolean} unknown The launch ran past its time limit, or Orca lost it: a tab can be open.
+ * @property {string | null} operation The `operationId` of a lost launch, else null.
+ * @property {string[]} detail The lines of a failed wait.
+ */
+
+/**
+ * The start of a tab whose agent forces a surface (chat-tabs Decision 10),
+ * in the shape of commandStart(): `agent launch --surface`, then, for a
+ * terminal outcome, the `tui-idle` wait, then `worker-start --terminal
+ * <address>` with the same selector. A retry runs a new launch, then the
+ * retry of the Task in the new tab. The address of a chat outcome is
+ * `orca_session_id:<sessionId>`, and a chat gets no wait: Orca hands the
+ * task over as a turn. `worker-start --terminal` takes no `--agent`, no
+ * model, and no effort. A launch that opens no tab runs no wait and no
+ * start, and returns its answer. `agent launch` passes the model and the
+ * effort of the agent (Decision 12), also on a retry: a launch is a new tab.
+ * A launch that ran past its time limit, or
+ * whose error data names an `operationId`, is unknown: Orca can still open
+ * the tab, so the failed start asks `start-unknown` and never retries a
+ * lost launch as a fresh one (`agent-launch.ts`). The step never closes the
+ * tab: a failed start names it, and the user closes it in Orca.
+ *
+ * @param {StepRun} run The run of the place. Every Orca call starts in its main workspace.
+ * @param {{ harness: string, surface: 'chat' | 'terminal', selector: string, specFile: string | null,
+ *   retry: Record<string, any> | null, title?: string, model?: string | null, effort?: string | null }} opts `harness`: the built-in id that Orca launches.
+ *   `specFile` for a start, or `retry`: the failed start, whose Task the retry names. `title`: the Task title of a first start.
+ * @returns {AgentLaunch}
+ */
+function launchStart(run, { harness, surface, selector, specFile, retry, title, model, effort }) {
+  const opened = orcaCall(run, orcaCalls.agentLaunchTab({ agent: harness, selector, surface, model, effort }));
+  const outcome = opened.kind === 'ok' ? launchOutcomeOf(opened.result) : null;
+  /** @type {AgentLaunch} */
+  const none = { path: 'launch', surface, answer: opened, kind: null, terminal: null, fellBack: null, readyState: null, unknown: false, operation: null, detail: [] };
+  if (!outcome) {
+    if (opened.kind === 'ok') {
+      const line = 'agent launch answered no chat session and no terminal handle. Check Orca for a new tab.';
+      // The launch succeeded and a tab can be open with no Task: the outcome is unknown, so no clear opens a second tab (CR-2).
+      return { ...none, unknown: true, answer: { kind: 'bad-answer', code: 'orca-bad-answer', result: null, detail: [line] } };
+    }
+    const operation = opened.kind === 'failed' && isPlainObject(opened.data) ? textOf(opened.data.operationId) : null;
+    const timedOut = opened.kind === 'spawn-error' && opened.code === 'timeout';
+    return { ...none, unknown: timedOut || operation !== null, operation };
+  }
+  let readyState = null;
+  /** @type {string[]} */
+  let detail = [];
+  if (outcome.kind === 'terminal') {
+    const waited = orcaCall(run, orcaCalls.terminalWait(outcome.address));
+    const ready = waitSatisfied(waited);
+    readyState = ready ? 'ready' : 'ready-unconfirmed';
+    if (!ready) {
+      detail = [`The terminal ${outcome.address} did not show ready in 60 seconds, so the start ran unconfirmed.`, ...waited.detail].slice(0, MAX_OUTPUT_LINES);
+    }
+  }
+  const answer = orcaCall(
+    run,
+    retry
+      ? orcaCalls.workerAttachRetry({ taskId: retry.taskId, retryOf: retry.dispatchId, terminal: outcome.address, selector })
+      : orcaCalls.workerAttach({ specFile: /** @type {string} */ (specFile), terminal: outcome.address, selector, title })
+  );
+  return { ...none, answer, kind: outcome.kind, terminal: outcome.address, fellBack: outcome.kind === surface ? null : (outcome.fellBack ?? null), readyState, detail };
+}
+
+/**
+ * @param {CommandLaunch | AgentLaunch | null} launched
+ * @returns {launched is AgentLaunch} The launch path of a forced surface.
+ */
+function isAgentLaunch(launched) {
+  return launched !== null && 'path' in launched && launched.path === 'launch';
+}
+
+/**
+ * The fallback of a launch (chat-tabs Decision 10): one detail line that
+ * names the `receipt.detail`, and one say sentence. None for a launch
+ * that opened the surface it asked for.
+ *
+ * @param {AgentLaunch} launched
+ * @returns {{ lines: string[], say: string }}
+ */
+function fellBackOf(launched) {
+  if (!launched.fellBack) return { lines: [], say: '' };
+  const kind = launched.kind ?? launched.surface;
+  return {
+    lines: [`Orca fell back: ${launched.fellBack}`],
+    say: ` Orca fell back to a ${kind} in place of a ${launched.surface}.`,
+  };
+}
+
+/**
  * The parts of a start result and of its record that name the path of
  * the start (Decision 16). The agent path adds `path: "agent"` to the
- * result only, so its record and its say stay as they were.
+ * result only, so its record and its say stay as they were. The launch
+ * path (chat-tabs Decision 10) records `path: "launch"`, the `surface` of
+ * the tab that opened, and its address as `terminal`. Only a terminal
+ * outcome adds `readyState` and `ownTerminal`: the close step closes that
+ * terminal (fix 3), and a chat stays open (Decision 11). A fallback adds
+ * `fellBack` to the result, one detail line, and one say sentence.
  *
  * @param {string | null} command
- * @param {CommandLaunch | null} launched
+ * @param {CommandLaunch | AgentLaunch | null} launched
  * @returns {{ fields: Record<string, any>, record: Record<string, any>, how: string, note: string }}
  */
 function launchOf(command, launched) {
+  if (isAgentLaunch(launched)) {
+    const kind = launched.kind ?? launched.surface;
+    const record = {
+      path: 'launch',
+      surface: kind,
+      terminal: launched.terminal,
+      ...(launched.kind === 'terminal' ? { readyState: launched.readyState } : {}),
+    };
+    const fallback = fellBackOf(launched);
+    const detail = [...fallback.lines, ...launched.detail];
+    return {
+      fields: { ...record, ...(launched.fellBack ? { fellBack: launched.fellBack } : {}), ...(detail.length > 0 ? { detail } : {}) },
+      // A terminal that our own launch opened: the close step closes it (fix 3). The result fields do not name the mark.
+      record: launched.kind === 'terminal' && launched.terminal ? { ...record, ownTerminal: true } : record,
+      how: kind === 'chat' ? ' as a chat' : ' in a terminal',
+      note: `${fallback.say}${launched.readyState === 'ready-unconfirmed' ? ' Orca did not confirm that the tab was ready.' : ''}`,
+    };
+  }
   if (!command || !launched) return { fields: { path: 'agent' }, record: {}, how: '', note: '' };
   const record = { path: 'command', command, terminal: launched.terminal, readyState: launched.readyState };
   return {
@@ -2192,15 +2473,63 @@ function launchOf(command, launched) {
 }
 
 /**
+ * The result fields of a failed start: the fields of launchOf() with no
+ * `detail`. The failed start entry already holds those lines, the fallback
+ * and a failed wait before the answer of Orca (commandFailure()), so they
+ * join its lines and never replace them.
+ *
+ * @param {Record<string, any>} fields The `fields` of launchOf().
+ * @returns {Record<string, any>}
+ */
+function failedFieldsOf(fields) {
+  const { detail: _joined, ...rest } = fields;
+  return rest;
+}
+
+/**
+ * The surface of a good start (chat-tabs Decision 4): `terminal` on the
+ * command path, whose own terminal holds the tab, the kind of the tab that
+ * `agent launch` opened on the launch path, else surfaceOf() of the
+ * terminal that the receipt names, else null. A dsh start with no receipt
+ * terminal learns it from the first `worker-show` of its submit loop.
+ *
+ * @param {CommandLaunch | AgentLaunch | null} launched
+ * @param {Record<string, any>} result The `result` object of the receipt.
+ * @returns {'chat' | 'terminal' | null}
+ */
+function startSurface(launched, result) {
+  if (isAgentLaunch(launched)) return launched.kind;
+  return launched ? 'terminal' : surfaceOf(receiptTerminal(result));
+}
+
+/**
  * A failed start of the command path names its terminal, and nothing
- * closes it (Decision 16). The agent path keeps its entry as it was.
+ * closes it (Decision 16). A failed start of the launch path (chat-tabs
+ * Decision 10) names the chat or the terminal that its launch opened, the
+ * fallback, and `path: "launch"` with the `surface`. A launch that ran past
+ * its time limit, or that Orca lost, marks the entry unknown, so `next`
+ * asks `start-unknown` and offers no retry. The agent path keeps its entry
+ * as it was.
  *
  * @param {Record<string, any>} entry From failedStartOf().
  * @param {string | null} command
- * @param {CommandLaunch | null} launched
+ * @param {CommandLaunch | AgentLaunch | null} launched
  * @returns {Record<string, any>}
  */
 function commandFailure(entry, command, launched) {
+  if (isAgentLaunch(launched)) {
+    const detail = [...fellBackOf(launched).lines, ...launched.detail, ...entry.detail];
+    if (launched.operation) detail.push(`Orca lost the launch ${launched.operation}, so a tab can be open.`);
+    if (launched.terminal) detail.push(`The ${launched.kind === 'chat' ? 'chat tab' : 'terminal'} ${launched.terminal} stays open: close it in Orca.`);
+    return {
+      ...entry,
+      ...(launched.unknown ? { unknown: true } : {}),
+      path: 'launch',
+      surface: launched.kind ?? launched.surface,
+      terminal: launched.terminal,
+      detail: detail.slice(0, MAX_OUTPUT_LINES),
+    };
+  }
   if (!command || !launched) return entry;
   const detail = [...launched.detail, ...entry.detail];
   if (launched.terminal) detail.push(`The terminal ${launched.terminal} stays open: close it in Orca.`);
@@ -2241,13 +2570,19 @@ function entersText(count) {
  * killed loop loses no dispatch (CR-2). A tab of another harness gets no
  * loop. A tab of an agent variant gets the loop of its harness.
  *
+ * A chat worker (chat-tabs R8, A4) gets its task as a turn (C7), so the
+ * step presses no Enter, for any harness: a receipt that names a chat
+ * address answers at once, and a dsh receipt that names no terminal ends
+ * the loop at the first read that names one (chatSubmitted()).
+ *
  * @param {StepRun} run
- * @param {{ harness: string, dispatchId: string, terminal: string | null }} tab `harness`: the harness of the agent
- *   of the tab. `terminal`: the terminal of the command path or of the receipt. When it is null, the loop uses the
- *   terminal that `worker-show` names.
- * @returns {Submitted | null} Null for a harness that is not dsh.
+ * @param {{ harness: string, dispatchId: string, terminal: string | null, state?: string | null }} tab `harness`: the
+ *   harness of the agent of the tab. `terminal`: the terminal of the command path or of the receipt. When it is null,
+ *   the loop uses the terminal that `worker-show` names. `state`: the `state` of the `worker-start` receipt.
+ * @returns {Submitted | null} Null for a harness that is not dsh, unless the tab is a chat.
  */
-function submitPrompt(run, { harness, dispatchId, terminal }) {
+function submitPrompt(run, { harness, dispatchId, terminal, state = null }) {
+  if (isChatAddress(terminal)) return chatSubmitted(/** @type {string} */ (terminal), state);
   if (harness !== 'dsh') return null;
   const startedAt = run.now().getTime();
   let handle = terminal;
@@ -2256,6 +2591,8 @@ function submitPrompt(run, { harness, dispatchId, terminal }) {
   const unconfirmed = (detail) => ({ submit: 'unconfirmed', enters, detail: detail.slice(0, MAX_OUTPUT_LINES), terminal: handle });
   for (;;) {
     const seen = turnStartOf(orcaCall(run, orcaCalls.workerShow(dispatchId)));
+    // A receipt with no terminal, and the first read names a chat: the task came as a turn, so no Enter (A4).
+    if (!handle && isChatAddress(seen.terminal)) return chatSubmitted(/** @type {string} */ (seen.terminal), state, seen.detail);
     if (seen.turn === 'started') return { submit: 'confirmed', enters, detail: [], terminal: handle ?? seen.terminal };
     if (seen.turn === 'unread') return unconfirmed(seen.detail);
     if (seen.turn === 'person') return unconfirmed([...seen.detail, `The tab waits on a person, so the step stopped after ${entersText(enters)}.`]);
@@ -2273,9 +2610,27 @@ function submitPrompt(run, { harness, dispatchId, terminal }) {
 }
 
 /**
+ * The submit of a chat worker (chat-tabs R8, A4): Orca hands the task over
+ * as a turn, so the step pressed no Enter. The receipt state names the
+ * outcome: `ready` gives `confirmed`, any other state `unconfirmed`, which
+ * never fails the start.
+ *
+ * @param {string} handle The chat address of the tab.
+ * @param {string | null} state The `state` of the `worker-start` receipt.
+ * @param {string[]} [seen] The lines of the read that named the chat, for an unconfirmed outcome.
+ * @returns {Submitted}
+ */
+function chatSubmitted(handle, state, seen = []) {
+  if (state === 'ready') return { submit: 'confirmed', enters: 0, detail: [], terminal: handle };
+  const line = `The worker-start receipt names the state ${state ?? 'none'}, not ready, for the chat ${handle}.`;
+  return { submit: 'unconfirmed', enters: 0, detail: [line, ...seen].slice(0, MAX_OUTPUT_LINES), terminal: handle };
+}
+
+/**
  * Add the outcome of the submit loop to the result of a good start (fix 1):
  * `submit` and `enters`, and for `unconfirmed` the say line and the detail
- * lines. With no loop, the result stays as it is.
+ * lines. With no loop, the result stays as it is. An unconfirmed chat gets
+ * CHAT_UNCONFIRMED_SAY, which asks for no key press (chat-tabs R8).
  *
  * @param {Record<string, any>} result A success() result.
  * @param {Submitted | null} submitted
@@ -2286,13 +2641,40 @@ function withSubmit(result, submitted, titled = null) {
   const base = withTitle(result, titled);
   if (!submitted) return base;
   const detail = [...(Array.isArray(base.detail) ? base.detail : []), ...submitted.detail];
+  const unconfirmedSay = isChatAddress(submitted.terminal) ? CHAT_UNCONFIRMED_SAY : SUBMIT_UNCONFIRMED_SAY;
   return {
     ...base,
-    say: submitted.submit === 'unconfirmed' ? `${base.say} ${SUBMIT_UNCONFIRMED_SAY}` : base.say,
+    say: submitted.submit === 'unconfirmed' ? `${base.say} ${unconfirmedSay}` : base.say,
     submit: submitted.submit,
     enters: submitted.enters,
     ...(detail.length > 0 ? { detail: detail.slice(0, MAX_OUTPUT_LINES) } : {}),
   };
+}
+
+/**
+ * Write the surface that the submit loop of a start learned into the record
+ * (chat-tabs Decision 4): the receipt named no terminal, and the first
+ * `worker-show` named one. The record is read again, and only an entry that
+ * still holds the dispatch of the start gains the key, so a close that ran
+ * meanwhile stays closed. The record value is a helper: `next` reads the
+ * surface from Orca on every call, so a failed read or write changes
+ * nothing.
+ *
+ * @param {{ root: string, name: string, epic: boolean }} where The tree of the record, and the feature path or the epic.
+ * @param {string} dispatchId
+ * @param {'chat' | 'terminal' | null} surface
+ */
+function keepSurface({ root, name, epic }, dispatchId, surface) {
+  if (surface === null) return;
+  try {
+    const { record } = epic ? readEpicRecord(root, name) : readRecord(root, name);
+    if (!record?.active || record.active.dispatchId !== dispatchId || record.active.surface === surface) return;
+    const next = { ...record, active: { ...record.active, surface } };
+    if (epic) writeEpicRecord(root, name, next);
+    else writeRecord(root, name, next);
+  } catch {
+    // The record keeps no surface: next reads it from worker-show.
+  }
 }
 
 /**
@@ -2301,15 +2683,16 @@ function withSubmit(result, submitted, titled = null) {
  * tab from the Task title, so the step renames it after the start. The rename
  * runs after the submit loop, so it never delays the prompt of a dsh tab. A
  * failed rename never fails the start. With no terminal handle, the step
- * runs no rename.
+ * runs no rename. A chat worker takes its title from the Task title (chat-tabs
+ * Q7), and no terminal verb takes its address (A4), so it runs no rename.
  *
  * @param {StepRun} run
  * @param {string | null | undefined} terminal The terminal of the command path, of the receipt, or of the submit loop.
  * @param {string} title The same title as `--task-title`.
- * @returns {{ tabTitled: boolean } | null} Null when no terminal handle exists, so no rename ran.
+ * @returns {{ tabTitled: boolean } | null} Null when no terminal handle exists or the tab is a chat, so no rename ran.
  */
 function renameTab(run, terminal, title) {
-  if (!terminal) return null;
+  if (!terminal || isChatAddress(terminal)) return null;
   const renamed = orcaCall(run, orcaCalls.terminalRename({ terminal, title }));
   return { tabTitled: renamed.kind === 'ok' };
 }
@@ -2326,31 +2709,43 @@ function withTitle(result, titled) {
 }
 
 /**
- * `start` for a new lane whose agent has a project command (Decision 16,
- * Notes 8). `worker-start` cannot start a custom command, so the step makes
- * the workspace first: `worktree create --parent-worktree active` from
- * `epic/<epic>`. Then it records the lane as startNewLane does: the branch,
- * the three lane keys, and the handoff check. The spec, the record, and
- * every later call use the worktree, and the three calls of the command
- * path open the tab there. When Orca refuses the worktree (fact O15), the
- * step records a failed start with no Task and the mark `sequential`:
- * `next` stops `lane-worktree-refused`, and after the clear the group
- * builds in sequence, with this lane in the main workspace.
+ * `start` for a new lane whose tab `worker-start --worktree new-child`
+ * cannot open, on one of two paths. The command path: an agent with a
+ * project command (Decision 16, Notes 8), because `worker-start` cannot
+ * start a custom command. The launch path: an agent whose `surface` forces
+ * a chat or a terminal (chat-tabs Decision 10), because `agent launch`
+ * needs a workspace that exists. Either way the step makes the workspace
+ * first: `worktree create --parent-worktree active` from `epic/<epic>`.
+ * Then it records the lane as startNewLane does: the branch, the three
+ * lane keys, and the handoff check. The spec, the record, and every later
+ * call use the worktree, and the calls of the path open the tab there:
+ * commandStart() for a command, launchStart() for a forced surface. When
+ * Orca refuses the worktree (fact O15), the step records a failed start
+ * with no Task and the mark `sequential`: `next` stops
+ * `lane-worktree-refused`, and after the clear the group builds in
+ * sequence, with this lane in the main workspace.
  *
  * @param {StepRun} run The main run.
  * @param {{ checked: { path: string, segments: string[], lane: string | null }, record: Record<string, any> | null,
  *   failed: Record<string, any> | null, retry: boolean, stage: string, plan: Record<string, any>,
- *   docs: import('./read.js').FeatureDocs, command: string, harness: string }} ctx `command`: the launch command of the
- *   agent. `harness`: the harness of the agent.
+ *   docs: import('./read.js').FeatureDocs, command: string | null, surface: 'chat' | 'terminal' | null,
+ *   harness: string, model?: string | null, effort?: string | null }} ctx `command`: the launch command of the agent,
+ *   the command path. `surface`: the forced surface of an agent with no command line, the launch path. With neither,
+ *   the agent path in the worktree: `worker-start --worktree path:<new>` (an OpenCode agent with a model). `harness`:
+ *   the harness of the agent. `model` and `effort`: the keys of the agent, passed to the launch and to the agent path.
  * @returns {Record<string, any>}
  */
-function startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command, harness }) {
+function startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command, surface, harness, model = null, effort = null }) {
   const step = 'start';
   const feature = checked.path;
   const epic = /** @type {string} */ (checked.lane);
   const into = epicBranchOf(epic);
   const { agent, phase: phaseNumber, label } = plan;
   const startedAt = run.now().toISOString();
+  // The path of the tab: the project command, else the forced surface of the launch path, else the agent path
+  // of an OpenCode model, whose record and say stay as they are on the agent path.
+  const pathFields = command ? { path: 'command', command } : surface ? { path: 'launch', surface } : {};
+  const how = command ? ` with the project command "${command}"` : surface ? ` that opens ${surface === 'chat' ? 'as a chat' : 'in a terminal'}` : '';
   const { inbox: _inbox, ...marks } = record?.done ?? {};
   const { stepRounds: _rounds, ...kept } = record ?? newRecord(feature);
   const base = { ...kept, done: { ...marks, docs: false, steps: {} } };
@@ -2374,8 +2769,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       phase: phaseNumber,
       agent,
       harness,
-      path: 'command',
-      command,
+      ...pathFields,
       retry,
       count: entry.count,
       ...(entry.terminal ? { terminal: entry.terminal } : {}),
@@ -2386,7 +2780,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
         ...base,
         ...extra,
         active: null,
-        failedStart: { stage, phase: phaseNumber, agent, harness, at: startedAt, path: 'command', command, ...entry },
+        failedStart: { stage, phase: phaseNumber, agent, harness, at: startedAt, ...pathFields, ...entry },
         largeChange: null,
       });
     } catch (err) {
@@ -2409,8 +2803,8 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       run.projectRoot,
       { ...bare, code: LANE_REFUSED, count: 1, detail },
       LANE_REFUSED,
-      `Orca refused a new worktree for the lane ${feature} with the project command "${command}", so the lane runs in sequence.`,
-      { sequential: { at: startedAt, agent, harness, command, code: made.kind === 'ok' ? 'orca-bad-answer' : made.code } }
+      `Orca refused a new worktree for the lane ${feature}${how}, so the lane runs in sequence.`,
+      { sequential: { at: startedAt, agent, harness, command, ...(command || !surface ? {} : { surface }), code: made.kind === 'ok' ? 'orca-bad-answer' : made.code } }
     );
   }
   const adopted = adoptWorktree(run, epic, feature, tree.path);
@@ -2423,14 +2817,34 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
   const specRel = `.beast-mode/briefs/${feature}/${plan.specName}`;
   const specFile = retry ? null : writeSpec(tree.path, specRel, plan.spec);
   // The start entry goes in before the tab start, so a lost answer never reads as no tab (CR-2).
-  const where = { stage, phase: phaseNumber, agent, harness, at: startedAt, path: 'command', command };
+  const where = { stage, phase: phaseNumber, agent, harness, at: startedAt, ...pathFields };
   writeRecord(tree.path, feature, { ...base, active: null, failedStart: pendingStart(where, retry ? failed : null), largeChange: null });
   const title = taskTitleOf({ feature, stage, phase: phaseNumber, round: plan.verifyInfo?.round ?? null, command: plan.stepInfo?.command ?? null });
-  const launched = commandStart(laneRun(run, tree.path), { command, selector: laneSelector(tree.path), specFile, retry: retry ? failed : null, title });
-  const result = isPlainObject(launched.answer.result) ? launched.answer.result : {};
-  if (launched.answer.kind !== 'ok' || typeof result.dispatchId !== 'string' || result.dispatchId.length === 0) {
-    const entry = commandFailure(failedStartOf(launched.answer, retry ? failed : null), command, launched);
-    return failedStart(tree.path, entry, 'start-failed', didNotStart);
+  const opts = { selector: laneSelector(tree.path), specFile, retry: retry ? failed : null, title };
+  /** @type {CommandLaunch | AgentLaunch | null} */
+  let launched = null;
+  /** @type {OrcaAnswer} */
+  let answer;
+  if (command) {
+    launched = commandStart(laneRun(run, tree.path), { command, ...opts });
+    answer = launched.answer;
+  } else if (surface) {
+    launched = launchStart(laneRun(run, tree.path), { harness, surface, model, effort, ...opts });
+    answer = launched.answer;
+  } else {
+    // The agent path in the worktree that exists now. A retry carries the model of its Task over, so it passes none.
+    const placement = { worktree: opts.selector };
+    answer = orcaCall(
+      laneRun(run, tree.path),
+      retry
+        ? orcaCalls.workerRetry({ taskId: /** @type {any} */ (failed).taskId, retryOf: /** @type {any} */ (failed).dispatchId, agent: harness, placement })
+        : orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent: harness, placement, title, model, effort })
+    );
+  }
+  const result = isPlainObject(answer.result) ? answer.result : {};
+  if (answer.kind !== 'ok' || typeof result.dispatchId !== 'string' || result.dispatchId.length === 0) {
+    const entry = commandFailure(failedStartOf(answer, retry ? failed : null), command, launched);
+    return failedStart(tree.path, entry, 'start-failed', `${didNotStart}${modelHint(agent, model)}`);
   }
   const launch = launchOf(command, launched);
   const active = {
@@ -2440,6 +2854,8 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
     round: 0,
     agent,
     harness,
+    // The command opened its own terminal, or the launch opened its chat or its terminal (chat-tabs Decision 4).
+    surface: startSurface(launched, result),
     placement: 'new-child',
     worktree: tree.path,
     worktreeId: tree.id,
@@ -2465,11 +2881,12 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       extra: { feature, epic, stage, phase: phaseNumber, harness, placement: 'new-child', ...launch.fields, worktree: tree.path, branch: adopted.branch, retry },
     });
   }
-  const notes = [...launched.detail, ...adopted.notes];
+  // The lines of the start (a failed wait, a fallback of the launch), then the notes of the adoption.
+  const notes = [...(Array.isArray(launch.fields.detail) ? launch.fields.detail : []), ...adopted.notes];
   const say = `${retry ? 'Retried' : 'Started'} ${label} of ${feature} on ${agent}${launch.how} in the new worktree ${tree.path}, on ${adopted.branch}.${launch.note}`;
   // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-  const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched.terminal });
-  const titled = renameTab(run, launched.terminal ?? submitted?.terminal, title);
+  const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result), state: textOf(result.state) });
+  const titled = renameTab(run, launched?.terminal ?? receiptTerminal(result) ?? submitted?.terminal, title);
   return withSubmit(
     success(step, adopted.notes.length > 0 ? `${say} A note follows in detail.` : say, {
       feature,
@@ -2478,6 +2895,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
       phase: phaseNumber,
       agent,
       harness,
+      surface: active.surface,
       placement: 'new-child',
       ...launch.fields,
       worktree: tree.path,
@@ -2608,8 +3026,15 @@ function startNewLane(run, checked, facts) {
   if (facts.git.epicHandoff === false) return handoffRefusal(step, feature, `The tree of ${into}`);
   const resolved = startLaunch(step, facts.config, agent);
   if (resolved.refusal) return resolved.refusal;
-  const { harness, command } = resolved.launch;
-  if (command) return startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command, harness });
+  const { harness, command, model, effort } = resolved.launch;
+  // A project command, or a forced surface (chat-tabs Decision 10), makes the worktree before the tab.
+  const forced = forcedSurfaceOf(resolved.launch);
+  // Orca refuses a model of OpenCode on `worker-start --worktree new-child` (chat-tabs Decision 12), so an OpenCode
+  // agent with a model takes the worktree-first path too: `worker-start --worktree path:<new> --agent opencode --model`.
+  const modelFirst = !command && !forced && harness === 'opencode' && model !== null;
+  if (command || forced || modelFirst) {
+    return startNewLaneByCommand(run, { checked, record, failed, retry, stage, plan, docs, command, surface: forced, harness, model, effort });
+  }
 
   const before = worktreePaths(run);
   const specRel = `.beast-mode/briefs/${feature}/${plan.specName}`;
@@ -2623,7 +3048,7 @@ function startNewLane(run, checked, facts) {
     answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent: harness, placement }));
   } else {
     specFile = writeSpec(run.projectRoot, specRel, plan.spec);
-    answer = orcaCall(run, orcaCalls.workerStart({ specFile, agent: harness, placement, title }));
+    answer = orcaCall(run, orcaCalls.workerStart({ specFile, agent: harness, placement, title, model, effort }));
   }
 
   const startedAt = run.now().toISOString();
@@ -2640,7 +3065,7 @@ function startNewLane(run, checked, facts) {
       // The start changed the state of Orca, so a lost write ends the run with the facts (CR-2).
       return recordUnwritable(step, err, { started: false, dispatchId: entry.dispatchId, taskId: entry.taskId, agent, detail: entry.detail, extra: fields });
     }
-    return refusal(step, entry.code === 'worktree-unknown' ? 'worktree-unknown' : 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}`, entry.detail, fields);
+    return refusal(step, entry.code === 'worktree-unknown' ? 'worktree-unknown' : 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model)}`, entry.detail, fields);
   };
   if (answer.kind !== 'ok' || typeof result.dispatchId !== 'string' || result.dispatchId.length === 0) {
     return failedStart(failedStartOf(answer, retry ? failed : null));
@@ -2685,6 +3110,8 @@ function startNewLane(run, checked, facts) {
     round: 0,
     agent,
     harness,
+    // The surface of the tab (chat-tabs Decision 4): a helper, because next reads it from worker-show.
+    surface: startSurface(null, result),
     placement: 'new-child',
     worktree: tree.path,
     worktreeId: tree.id,
@@ -2710,8 +3137,10 @@ function startNewLane(run, checked, facts) {
     });
   }
   const say = `${retry ? 'Retried' : 'Started'} ${label} of ${feature} on ${agent} in the new worktree ${tree.path}, on ${adopted.branch}.`;
-  // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-  const submitted = submitPrompt(run, { harness, dispatchId, terminal: receiptTerminal(result) });
+  // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1). A chat gets no Enter (A4).
+  const submitted = submitPrompt(run, { harness, dispatchId, terminal: receiptTerminal(result), state: textOf(result.state) });
+  const surface = active.surface ?? surfaceOf(submitted?.terminal);
+  if (surface !== active.surface) keepSurface({ root: tree.path, name: feature, epic: false }, dispatchId, surface);
   const titled = renameTab(run, receiptTerminal(result) ?? submitted?.terminal, title);
   return withSubmit(
     success(step, notes.length > 0 ? `${say} A note follows in detail.` : say, {
@@ -2721,6 +3150,7 @@ function startNewLane(run, checked, facts) {
       phase: phaseNumber,
       agent,
       harness,
+      surface,
       placement: 'new-child',
       worktree: tree.path,
       worktreeId: tree.id,
@@ -2867,6 +3297,8 @@ function stepClose(run) {
   if (discard) release = stopUnreleased(run, release);
   const ownClose = closeOwnTerminal(run, record.active, release);
   const own = terminalCloseOf(ownClose);
+  // A chat that Orca kept stays open (chat-tabs Decision 11): the step closes no terminal for it.
+  const chat = chatCloseOf(record.active, release);
 
   const docsDone = record.active?.stage === 'docs' && !discard;
   const inboxDone = record.active?.stage === 'inbox' && !discard;
@@ -2901,11 +3333,12 @@ function stepClose(run) {
     : 'the failed start';
   const tail = releaseTail(release, discard);
   const marks = `${docsDone ? ' The docs are marked done.' : ''}${largeChange ? ' A large change wrote a new requirements.md.' : ''}${stepResult?.mark ? ` The step result is ${stepResult.mark}.` : ''}`;
-  return success(step, `Closed ${tab} of ${feature}.${marks}${tail}${own.say}`, {
+  return success(step, `Closed ${tab} of ${feature}.${marks}${tail}${chat.say || own.say}`, {
     feature,
     dispatchId: record.active?.dispatchId ?? record.failedStart?.dispatchId ?? null,
     release,
     ...own.fields,
+    ...chat.fields,
     discard,
     docsDone,
     largeChange: largeChange !== null,
@@ -3820,6 +4253,7 @@ function gatherEpicFacts(run) {
   const checked = checkEpicName(values.epic);
   const epic = checked.ok ? checked.name : String(values.epic);
   const handle = env.ORCA_TERMINAL_HANDLE;
+  const session = env.ORCA_AGENT_SESSION_ID;
   const epicDocs = readEpicDocs(projectRoot, checked);
   const names = epicDocs.isEpic ? epicDocs.folders : [];
   // A reference that fails the check names no git ref, so no git read runs for it (rule E7 stops first).
@@ -3847,12 +4281,14 @@ function gatherEpicFacts(run) {
     flags: {
       fresh: values.fresh === true,
       wake: typeof values.wake === 'string' && values.wake ? values.wake : null,
-      dispatch: typeof values.dispatch === 'string' && values.dispatch ? values.dispatch : null,
+      // `dispatch:<id>` acts as `<id>`, and a handle stays for readWorker() to match (chat-tabs Decision 6).
+      dispatch: senderOf(values.dispatch),
       stopReason: typeof values['stop-reason'] === 'string' && values['stop-reason'] ? values['stop-reason'] : null,
       stop: values.stop === true,
       acceptDirty: values['accept-dirty'] === true,
     },
     terminalHandle: typeof handle === 'string' && handle.length > 0 ? handle : null,
+    agentSession: typeof session === 'string' && session.length > 0 ? session : null,
     config: readOrcaConfig(projectRoot),
     harnesses: installedHarnesses(projectRoot),
     git,
@@ -3868,7 +4304,9 @@ function gatherEpicFacts(run) {
  * `next --epic <epic>`: read the facts of the epic run, decide, and print
  * one action. Writes nothing. The Orca reads run only after the checks that
  * need no Orca call pass: `status` on a fresh call, and `worker-show` for
- * the tab of the lane and the epic docs tab.
+ * the tab of the lane and the epic docs tab. A wake whose `--dispatch`
+ * names one tab by a handle is decided with the dispatch id of that tab,
+ * after every tab is read (chat-tabs Decision 6).
  *
  * @param {StepRun} run
  * @returns {Record<string, any>}
@@ -3886,6 +4324,8 @@ function stepNextEpic(run) {
         facts.workers[active.dispatchId] = readWorker(run, facts.flags, facts.config, active, run.projectRoot);
       }
     }
+    const matched = [...new Set(actives.filter((active) => facts.workers[active.dispatchId]?.sender === true).map((active) => active.dispatchId))];
+    if (matched.length === 1) facts.flags.dispatch = matched[0];
   }
   return withConductorTitle(renderAction(decideEpic(facts), run.cli), titleConductor(run, facts, { epic: facts.epic }));
 }
@@ -4150,7 +4590,9 @@ function stepStartEpic(run) {
   const { agent, specRel, spec, label, stepInfo } = work;
   const resolved = startLaunch(step, config, agent);
   if (resolved.refusal) return resolved.refusal;
-  const { harness, command } = resolved.launch;
+  const { harness, command, model, effort } = resolved.launch;
+  // A forced surface with no command line opens the tab through `agent launch` (chat-tabs Decision 10).
+  const forced = forcedSurfaceOf(resolved.launch);
   const branch = epicBranchOf(epic);
   const head = gitCall(run, gitCalls.head());
   if (!head.ok || head.stdout.trim() !== branch) {
@@ -4166,17 +4608,20 @@ function stepStartEpic(run) {
   const title = taskTitleOf({ feature: epic, stage: stepInfo ? 'step' : 'epic-docs', command: stepInfo?.command ?? null });
   // The start entry goes in before the first Orca call, so a lost answer never reads as no tab (CR-2).
   writeEpicRecord(run.projectRoot, epic, { ...base, active: null, failedStart: pendingStart(where, retry ? failed : null) });
-  /** @type {CommandLaunch | null} */
+  /** @type {CommandLaunch | AgentLaunch | null} */
   let launched = null;
   let answer;
   if (command) {
     launched = commandStart(run, { command, selector: CURRENT_WORKTREE, specFile, retry: retry ? failed : null, title });
     answer = launched.answer;
+  } else if (forced) {
+    launched = launchStart(run, { harness, surface: forced, selector: CURRENT_WORKTREE, specFile, retry: retry ? failed : null, title, model, effort });
+    answer = launched.answer;
   } else if (retry) {
     const previous = /** @type {Record<string, any>} */ (failed);
     answer = orcaCall(run, orcaCalls.workerRetry({ taskId: previous.taskId, retryOf: previous.dispatchId, agent: harness }));
   } else {
-    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent: harness, title }));
+    answer = orcaCall(run, orcaCalls.workerStart({ specFile: /** @type {string} */ (specFile), agent: harness, title, model, effort }));
   }
 
   const result = isPlainObject(answer.result) ? answer.result : {};
@@ -4190,6 +4635,8 @@ function stepStartEpic(run) {
       round: 0,
       agent,
       harness,
+      // The surface of the tab (chat-tabs Decision 4): a helper, because next reads it from worker-show.
+      surface: startSurface(launched, result),
       placement: 'current',
       ...launch.record,
       review: false,
@@ -4212,8 +4659,10 @@ function stepStartEpic(run) {
         extra: { epic, feature: null, stage, phase: null, harness, placement: 'current', ...launch.fields, retry },
       });
     }
-    // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1).
-    const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result) });
+    // The record holds the dispatch, so the submit loop of a dsh tab runs now (fix 1). A chat gets no Enter (A4).
+    const submitted = submitPrompt(run, { harness, dispatchId: active.dispatchId, terminal: launched?.terminal ?? receiptTerminal(result), state: textOf(result.state) });
+    const surface = active.surface ?? surfaceOf(submitted?.terminal);
+    if (surface !== active.surface) keepSurface({ root: run.projectRoot, name: epic, epic: true }, active.dispatchId, surface);
     const titled = renameTab(run, launched?.terminal ?? receiptTerminal(result) ?? submitted?.terminal, title);
     return withSubmit(
       success(step, `${retry ? 'Retried' : 'Started'} ${label} of ${epic} on ${agent}${launch.how}.${launch.note}`, {
@@ -4223,6 +4672,7 @@ function stepStartEpic(run) {
         phase: null,
         agent,
         harness,
+        surface,
         placement: 'current',
         ...launch.fields,
         dispatchId: active.dispatchId,
@@ -4250,7 +4700,7 @@ function stepStartEpic(run) {
       extra: { epic, feature: null, stage, phase: null, harness, retry, count: entry.count, ...launch.fields },
     });
   }
-  return refusal(step, 'start-failed', `${label.charAt(0).toUpperCase()}${label.slice(1)} of ${epic} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}`, entry.detail, {
+  return refusal(step, 'start-failed', `${label.charAt(0).toUpperCase()}${label.slice(1)} of ${epic} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model)}`, entry.detail, {
     epic,
     feature: null,
     stage,
@@ -4259,7 +4709,7 @@ function stepStartEpic(run) {
     harness,
     retry,
     count: entry.count,
-    ...launch.fields,
+    ...failedFieldsOf(launch.fields),
   });
 }
 
@@ -4384,6 +4834,29 @@ function terminalCloseOf(own) {
 }
 
 /**
+ * The close of a chat that Orca kept (chat-tabs Decision 11): an entry
+ * with `surface: chat` whose release answered `retained`. A chat that the
+ * launch path opened and `worker-start --terminal` adopted holds no worker
+ * resource of Orca, so its release keeps the tab, and no CLI closes a chat.
+ * The step closes no terminal for it, and says that the chat stays open,
+ * with `chatClosed: false`. Its sentence replaces the one of an own
+ * terminal that names the same tab. A chat worker that Orca made answers
+ * `released`, and Orca retires its tab, so it gets nothing here. Pure: it
+ * runs no Orca call.
+ *
+ * @param {Record<string, any> | null | undefined} active The record entry of the tab.
+ * @param {Record<string, any>[]} release The answers of the release.
+ * @returns {{ say: string, fields: Record<string, any> }} Nothing for any other entry or answer.
+ */
+function chatCloseOf(active, release) {
+  if (!isPlainObject(active) || active.surface !== 'chat') return { say: '', fields: {} };
+  const released = release.find((entry) => entry.dispatchId === active.dispatchId);
+  if (!released || released.ok !== true || released.state !== 'retained') return { say: '', fields: {} };
+  const address = textOf(active.terminal) ?? `dispatch:${active.dispatchId}`;
+  return { say: ` The chat tab ${address} stays open: close it in Orca.`, fields: { chatClosed: false } };
+}
+
+/**
  * `close --epic <epic>`: release the epic docs tab (and the dispatch of a
  * failed start), then clear both from the epic record. The close of the
  * epic docs tab marks the epic docs done. `--discard` marks nothing.
@@ -4411,6 +4884,8 @@ function stepCloseEpic(run) {
   // Fix 10: a tab that --discard drops and Orca did not release still runs. Stop it.
   const release = discard ? stopUnreleased(run, released) : released;
   const own = terminalCloseOf(closeOwnTerminal(run, record.active, release));
+  // A chat that Orca kept stays open (chat-tabs Decision 11): the step closes no terminal for it.
+  const chat = chatCloseOf(record.active, release);
   const docsDone = record.active?.stage === 'epic-docs' && !discard;
   writeEpicRecord(run.projectRoot, epic, {
     ...record,
@@ -4423,12 +4898,13 @@ function stepCloseEpic(run) {
   const tab = record.active ? `the ${record.active.stage} tab` : 'the failed start';
   const tail = releaseTail(release, discard);
   const marks = `${docsDone ? ' The epic docs are marked done.' : ''}${stepResult?.mark ? ` The step result is ${stepResult.mark}.` : ''}`;
-  return success(step, `Closed ${tab} of ${epic}.${marks}${tail}${own.say}`, {
+  return success(step, `Closed ${tab} of ${epic}.${marks}${tail}${chat.say || own.say}`, {
     epic,
     feature: null,
     dispatchId: record.active?.dispatchId ?? record.failedStart?.dispatchId ?? null,
     release,
     ...own.fields,
+    ...chat.fields,
     discard,
     docsDone,
     stepResult: stepResult?.mark ? { key: stepResult.key, mark: stepResult.mark } : null,

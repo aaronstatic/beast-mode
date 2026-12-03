@@ -2,7 +2,7 @@
 
 Beast Mode is a **human-in-the-loop workflow for AI-assisted, spec-driven development**. It is explicitly not "vibe coding." Every feature is planned and approved before implementation begins, and built-in review and evaluation gates keep you in the loop throughout. The workflow is: plan → approve → implement → test → review. You can ask Claude Code to drive the whole cycle autonomously, but the default is a workflow designed to keep you informed and in control at every step.
 
-Beast Mode runs on three harnesses: Claude Code (as a plugin), DeepSeek Harness (dsh, as an npm bundle), and the Google Antigravity CLI (`agy`, through the Beast Mode CLI). One project can hold all three installs.
+Beast Mode runs on four harnesses: Claude Code (as a plugin), DeepSeek Harness (dsh, as an npm bundle), the Google Antigravity CLI (`agy`, through the Beast Mode CLI), and OpenCode (through the Beast Mode CLI). One project can hold all four installs.
 
 Based on the Reddit post: **"Claude Code is a beast: Tips from 6 months of hardcore use"**
 
@@ -52,7 +52,7 @@ This sets up your project with command skills in `.claude/skills/`, agents, and 
 
 **Session Review** — Read the log of one session, not the code, with `/review-session`. It ranks findings that each quote one step, and it applies the ones you pick: a pointer, a check, or a rule line.
 
-**Orca Orchestration** — Run a feature or an epic as Orca agent tabs, one fresh tab per phase, with `/orca-feature`, `/orca-epic`, and `/orca-setup`. Each stage (plan, implement, verify, review, docs) and each custom step can run on Claude Code, dsh, Antigravity, or a named variant of one with its own flags (see [Orca agent variants](#orca-agent-variants)). The conductor tab asks every question, plan questions included, with a select box, and tab titles start with `[PRT]` (the conductor) or `[WRK]` (a worker). No agent deletes data it did not make. See [Orca Orchestration](docs/orca-orchestration.md).
+**Orca Orchestration** — Run a feature or an epic as Orca agent tabs, one fresh tab per phase, with `/orca-feature`, `/orca-epic`, and `/orca-setup`. Each stage (plan, implement, verify, review, docs) and each custom step can run on Claude Code, dsh, Antigravity, OpenCode, or a named variant of one with its own flags (see [Orca agent variants](#orca-agent-variants)). The conductor tab asks every question, plan questions included, with a select box, and tab titles start with `[PRT]` (the conductor) or `[WRK]` (a worker). No agent deletes data it did not make. See [Orca Orchestration](docs/orca-orchestration.md).
 
 **Feature Pane** — In Claude Code 2.1.287 or later, `/feature [name]` opens a pane that shows the path, the status, the progress, the current phase with its tasks, and the open bugs of a feature. The pane redraws after an edit of the shown docs, and it starts no model request. An older release keeps every skill and command.
 
@@ -115,9 +115,33 @@ Files land in `.agent/skills/` and the shared `.beast-mode/` directory. Run each
 
 An Antigravity tab can take any stage of an Orca run: set `antigravity` in `orchestration.stages` of `.beast-mode/orca.json`, or pick it in `/orca-setup`. See [Orca orchestration](docs/orca-orchestration.md).
 
+## OpenCode
+
+Beast Mode also runs on OpenCode, pinned to 2.4.3. Install it from the project root with the Beast Mode CLI:
+
+```
+node <plugin root>/installer/bin/beast-mode.js install opencode
+```
+
+Files land in `.opencode/` (`skills/`, `commands/`, and `agents/`) and the shared `.beast-mode/` directory. Run each command as `/<name>` in `opencode`. The command files in `.opencode/commands/` make the typed `/<name>` work and pass the text after it to the skill. OpenCode also reads `.claude/skills/` and `.agents/skills/`, but the `.opencode/skills/` copy of a command wins, so a project can hold every install.
+
+**Guided install.** To choose the models, start `opencode` in the project root and send:
+
+```
+Read <plugin root>/opencode/skills/install-beast-mode/SKILL.md and follow it.
+```
+
+The skill asks one model question per role: the architect (`solution-architect` and `feature-orchestrator`), the standard dev agents, and the advanced dev agents. A model is `<provider>/<model>`, with an optional `#<variant>` for the reasoning effort, for example `openai/gpt-6.1-sol#high`. The first option is to inherit the session model, which writes no `model` line, so the agent runs on the model of your session. The install cannot check that a provider, a model, or a variant exists. OpenCode loads an unknown one without a warning, and the agent then fails when it starts. Run `opencode models` to see the model ids. After the skill writes agents, run `opencode reload` if OpenCode was already running.
+
+**Change a model later.** For a shipped agent, run `beast-mode upgrade opencode --agent-model solution-architect=<provider>/<model>#<variant>`. An empty value goes back to inheriting. The value lives in `.opencode/.beast-mode-settings.json`, and the line survives every upgrade. Do not edit a shipped agent file: `beast-mode upgrade` skips a file that you edited. A dev agent that the skill wrote is your own file, so change its `model` line there.
+
+**Orca.** An OpenCode tab can take any stage of an Orca run: set `opencode` in `orchestration.stages` of `.beast-mode/orca.json`, or pick it in `/orca-setup`. Give a tab its own model with an agent variant, such as `{ "harness": "opencode", "args": ["--model", "<provider>/<model>"] }`. The root OpenCode screen has no `--model` flag, so a project script in `command` that sets the model (with a `#variant`) is the reliable route until a live Orca run proves the `args` form. See [Orca orchestration](docs/orca-orchestration.md).
+
+`beast-mode tokens` and `beast-mode transcript` read OpenCode sessions from its SQLite store. That needs Node.js 22.13 or later. On Node.js 20 the OpenCode rows say so, and the command still exits 0.
+
 ## Orca agent variants
 
-Name as many agents as you like in `.beast-mode/orca.json`. Each one is based on `claude`, `dsh`, or `antigravity` and carries its own command-line flags. Any Orca stage or custom step can then name it. `stages.implementAdvanced` builds each phase that the plan flags as needing an advanced dev agent (an `**Agent tier: ADVANCED**` line), and every other phase uses `stages.implement`.
+Name as many agents as you like in `.beast-mode/orca.json`. Each one is based on `claude`, `dsh`, `antigravity`, or `opencode` and carries its own command-line flags. Any Orca stage or custom step can then name it. `stages.implementAdvanced` builds each phase that the plan flags as needing an advanced dev agent (an `**Agent tier: ADVANCED**` line), and every other phase uses `stages.implement`.
 
 ```json
 {
@@ -147,7 +171,7 @@ Here standard phases build on dsh, advanced phases build in Claude Code on Opus,
 
 ## Several harnesses on one project
 
-Install Beast Mode for Claude Code, dsh, and Antigravity in the same project. `.beast-mode/version.json` records every installed harness, and `.beast-mode/harness.md` holds one section per harness so each reads only its own tools. Run `beast-mode upgrade` with no harness to upgrade every installed harness in one run, and `beast-mode status` to see them all at a glance. See [Several harnesses on one project](docs/multi-harness.md) for the full guide.
+Install Beast Mode for Claude Code, dsh, Antigravity, and OpenCode in the same project. `.beast-mode/version.json` records every installed harness, and `.beast-mode/harness.md` holds one section per harness so each reads only its own tools. Run `beast-mode upgrade` with no harness to upgrade every installed harness in one run, and `beast-mode status` to see them all at a glance. See [Several harnesses on one project](docs/multi-harness.md) for the full guide.
 
 ## Upgrading
 

@@ -15,6 +15,14 @@
 // text lib/glossary.js composed for the whole harness set. It carries no
 // manifest entry, and planUpgrade() decides it with the three shared rows.
 //
+// An adapter that holds the optional commandFile() member gets one file of
+// the kind "command" per command skill, right after the SKILL.md item of
+// that skill. A command file is not an extra file. It carries a manifest
+// entry, it takes the install skip rule of an agent, and planUpgrade()
+// decides it by the 16-row table with no branch of its own, so a user's own
+// command file is never overwritten. An adapter with no commandFile()
+// renders no command item, and its output stays byte for byte.
+//
 // This file owns both planners. planInstall() holds the install skip rules
 // and planUpgrade() holds the upgrade decision table of section 3.5. One
 // module owns both, so the two rule sets cannot drift.
@@ -22,20 +30,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { InstallRefusedError, WriteFailureError } from './errors.js';
+import { InstallRefusedError, SourceInvalidError, WriteFailureError } from './errors.js';
 import { join as joinFrontmatter, split as splitFrontmatter } from './frontmatter.js';
-import { sha256 } from './manifest.js';
+import { isSafeDestination, sha256 } from './manifest.js';
 
 /** @typedef {import('../adapters/index.js').Adapter} Adapter */
 /** @typedef {import('./source.js').Entry} Entry */
+/** @typedef {import('./settings.js').Settings} Settings */
 
 /**
  * @typedef {Object} RenderedFile
  * @property {string} destination Project-relative, forward slashes.
  * @property {string | null} source Plugin-relative, forward slashes. Null for a synthesized file.
  * @property {string | Buffer} content
- * @property {'skill'|'agent'|'dev-doc'|'format'|'shared'|'extra'} kind
- * @property {string} name
+ * @property {'skill'|'command'|'agent'|'dev-doc'|'format'|'shared'|'extra'} kind
+ * @property {string} name The skill name for a skill file and a command file,
+ *   the agent stem for an agent, else the file basename.
  */
 
 /** The destination of the shared, core-composed harness glossary. */
@@ -81,14 +91,18 @@ function coreDestination(entry, adapter) {
  * that the source needed, so an adapter that changes the body but not the
  * frontmatter takes this byte-preserving path instead of a real join.
  *
+ * Both mapFrontmatter() calls, the probe included, take the settings of the
+ * run as the third argument.
+ *
  * @param {Entry} entry
  * @param {string} sourceText
  * @param {Buffer} sourceBuffer
  * @param {Adapter} adapter
+ * @param {Settings} settings
  * @returns {string | Buffer}
  */
-function renderContent(entry, sourceText, sourceBuffer, adapter) {
-  const frontmatterProbe = adapter.mapFrontmatter(entry, undefined);
+function renderContent(entry, sourceText, sourceBuffer, adapter, settings) {
+  const frontmatterProbe = adapter.mapFrontmatter(entry, undefined, settings);
   const bodyProbe = adapter.renderBody(entry, sourceText);
 
   if (frontmatterProbe === null && bodyProbe === sourceText) {
@@ -103,7 +117,7 @@ function renderContent(entry, sourceText, sourceBuffer, adapter) {
     return adapter.renderBody(entry, sourceText);
   }
 
-  const mappedData = adapter.mapFrontmatter(entry, parsed.data);
+  const mappedData = adapter.mapFrontmatter(entry, parsed.data, settings);
   const body = adapter.renderBody(entry, parsed.body);
 
   if (mappedData === null) {
@@ -127,8 +141,97 @@ function readSourceGlossary(source) {
 }
 
 /**
+ * Render the command file of one entry through the optional member
+ * adapter.commandFile(). Returns null for an adapter with no such member,
+ * for every entry but the SKILL.md file of a skill, and when the member
+ * returns null. The member receives the parsed source frontmatter, or
+ * undefined for a source that carries no frontmatter block.
+ *
+ * The item names the skill source path and the skill name, so its manifest
+ * entry records the skill that the command file belongs to.
+ *
+ * @param {Entry} entry
+ * @param {string} sourceText
+ * @param {Adapter} adapter
+ * @returns {RenderedFile | null}
+ */
+function renderCommand(entry, sourceText, adapter) {
+  if (typeof adapter.commandFile !== 'function') return null;
+  if (entry.kind !== 'skill' || entry.relPath !== 'SKILL.md') return null;
+
+  const parsed = splitFrontmatter(sourceText);
+  const command = adapter.commandFile(entry, parsed ? parsed.data : undefined);
+  if (command == null) return null;
+
+  return {
+    destination: command.destination,
+    source: entry.sourcePath,
+    content: command.content,
+    kind: 'command',
+    name: entry.name,
+  };
+}
+
+/**
+ * Raise SourceInvalidError (exit 1) for a command file that the later steps
+ * cannot trust: a destination that fails isSafeDestination(), a destination
+ * outside the harness root, a destination that another rendered file also
+ * names, or content that is not a string or a Buffer.
+ *
+ * The destination comes from adapter code, and every later step trusts it.
+ * The install writes it, the upgrade hashes, replaces, and prunes it, and
+ * the manifest records it. A manifest that names an unsafe path stops every
+ * later run (read() of lib/manifest.js), so the render refuses the item
+ * before any step writes a file. The check reads the whole rendered list,
+ * so it also catches a clash with the shared glossary and the extra files,
+ * which render() pushes after the entries.
+ *
+ * @param {RenderedFile[]} rendered
+ * @param {Adapter} adapter
+ * @returns {void}
+ */
+function checkCommandFiles(rendered, adapter) {
+  // An adapter with no commandFile() renders no command item.
+  if (typeof adapter.commandFile !== 'function') return;
+
+  /** @type {Map<string, number>} */
+  const uses = new Map();
+  for (const item of rendered) {
+    uses.set(item.destination, (uses.get(item.destination) ?? 0) + 1);
+  }
+
+  const rootPrefix = `${adapter.harnessRoot}/`;
+  for (const item of rendered) {
+    if (item.kind !== 'command') continue;
+
+    const shown = JSON.stringify(item.destination);
+    let rule = null;
+    if (!isSafeDestination(item.destination)) {
+      rule = `The destination ${shown} is not a relative path inside the project.`;
+    } else if (!item.destination.startsWith(rootPrefix)) {
+      rule = `The destination ${shown} sits outside the harness root "${rootPrefix}".`;
+    } else if ((uses.get(item.destination) ?? 0) > 1) {
+      rule = `Another rendered file names the same destination ${shown}.`;
+    } else if (typeof item.content !== 'string' && !Buffer.isBuffer(item.content)) {
+      rule = `The content of ${shown} is not a string or a Buffer.`;
+    }
+
+    if (rule !== null) {
+      throw new SourceInvalidError(
+        `The command file of the skill "${item.name}" fails validation.`,
+        rule,
+        `Fix commandFile() of the "${adapter.id}" adapter, then run the command again.`
+      );
+    }
+  }
+}
+
+/**
  * Render every source entry through the adapter, then the shared harness
- * glossary, then the adapter's extra files.
+ * glossary, then the adapter's extra files. An adapter that holds the
+ * optional commandFile() member also gets one "command" item right after
+ * the SKILL.md item of each skill. A skill that the adapter drops gets no
+ * command item, because the command file loads that skill.
  *
  * The shared glossary is one core-synthesized action with the kind
  * "shared", at ".beast-mode/harness.md", with no source path and no
@@ -137,14 +240,20 @@ function readSourceGlossary(source) {
  * source glossary bytes of the running harness, which is the one-harness
  * base case of section 3.2, byte for byte.
  *
+ * The caller passes the settings of the run, which every mapFrontmatter()
+ * call takes as its third argument. With no settings, every call takes an
+ * empty agentModels, so "render --out" and an adapter with no
+ * checkAgentModel() render from no store.
+ *
  * @param {{
  *   source: { pluginRoot: string, version: string, entries: Entry[] },
  *   adapter: Adapter,
  *   glossaryText?: string | null,
+ *   settings?: Settings,
  * }} args
  * @returns {{ rendered: RenderedFile[], skillNames: string[] }}
  */
-export function render({ source, adapter, glossaryText = null }) {
+export function render({ source, adapter, glossaryText = null, settings = { agentModels: {} } }) {
   const skillNameSet = new Set();
   for (const entry of source.entries) {
     if (entry.kind === 'skill') skillNameSet.add(entry.name);
@@ -161,7 +270,7 @@ export function render({ source, adapter, glossaryText = null }) {
     const absSource = path.join(source.pluginRoot, ...entry.sourcePath.split('/'));
     const sourceBuffer = fs.readFileSync(absSource);
     const sourceText = sourceBuffer.toString('utf8');
-    const content = renderContent(entry, sourceText, sourceBuffer, adapter);
+    const content = renderContent(entry, sourceText, sourceBuffer, adapter, settings);
 
     rendered.push({
       destination,
@@ -170,6 +279,9 @@ export function render({ source, adapter, glossaryText = null }) {
       kind: entry.kind,
       name: entry.name,
     });
+
+    const command = renderCommand(entry, sourceText, adapter);
+    if (command !== null) rendered.push(command);
   }
 
   const glossaryContent =
@@ -197,6 +309,8 @@ export function render({ source, adapter, glossaryText = null }) {
     });
   }
 
+  checkCommandFiles(rendered, adapter);
+
   return { rendered, skillNames };
 }
 
@@ -205,7 +319,7 @@ export function render({ source, adapter, glossaryText = null }) {
  * @property {string} destination
  * @property {string | null} source
  * @property {string | Buffer} content
- * @property {'skill'|'agent'|'dev-doc'|'format'|'shared'|'extra'} kind
+ * @property {'skill'|'command'|'agent'|'dev-doc'|'format'|'shared'|'extra'} kind
  * @property {string} name
  * @property {'write'|'overwrite'|'skip'} action
  * @property {string} [reason]
@@ -410,7 +524,9 @@ export function addGitignoreLines(text, state) {
  * replaced:
  *   - A skill is skipped, whole folder, when its SKILL.md marker already
  *     exists on disk.
- *   - An existing agent, dev-doc template, or format reference is skipped.
+ *   - An existing agent, command file, dev-doc template, or format
+ *     reference is skipped. A command file carries its own kind, so a
+ *     skipped skill folder does not skip its command file.
  *   - The shared harness glossary and every extra file (the version marker)
  *     are always written, "write" when missing and "overwrite" when present.
  *
@@ -466,7 +582,7 @@ export function planInstall({ rendered, projectRoot, harnessRoot, manifest, incl
       continue;
     }
 
-    // agent, dev-doc, format: skip when the file already exists.
+    // agent, command, dev-doc, format: skip when the file already exists.
     if (existsOnDisk(projectRoot, item.destination)) {
       actions.push({ ...item, action: 'skip', reason: 'the file already existed at install time' });
     } else {
@@ -506,6 +622,8 @@ export function planInstall({ rendered, projectRoot, harnessRoot, manifest, incl
 function summarize(actions) {
   const skillNames = new Set();
   const skippedSkillNames = new Set();
+  let commands = 0;
+  let commandsSkipped = 0;
   let agents = 0;
   let agentsSkipped = 0;
   let devDocs = 0;
@@ -517,6 +635,9 @@ function summarize(actions) {
     if (item.kind === 'skill') {
       if (item.action === 'skip') skippedSkillNames.add(item.name);
       else skillNames.add(item.name);
+    } else if (item.kind === 'command') {
+      if (item.action === 'skip') commandsSkipped += 1;
+      else commands += 1;
     } else if (item.kind === 'agent') {
       if (item.action === 'skip') agentsSkipped += 1;
       else agents += 1;
@@ -532,6 +653,8 @@ function summarize(actions) {
   return {
     skillsWritten: skillNames.size,
     skillsSkipped: skippedSkillNames.size,
+    commandsWritten: commands,
+    commandsSkipped,
     agentsWritten: agents,
     agentsSkipped,
     devDocsWritten: devDocs,
@@ -600,6 +723,15 @@ function printInstallPlan(plan, reporter) {
     }
   }
   reporter.ok(`Would install ${plan.summary.skillsWritten} command skills`);
+
+  // The group prints only when the plan holds a command item, so the output
+  // of an adapter with no commandFile() stays byte for byte.
+  const commandActions = byKind(plan.actions, 'command');
+  if (commandActions.length > 0) {
+    reporter.section('⌨️ Installing command files...');
+    printFileActions(commandActions, reporter);
+    reporter.ok(`Would install ${plan.summary.commandsWritten} command files`);
+  }
 
   reporter.section('🤖 Installing agent templates...');
   printFileActions(byKind(plan.actions, 'agent'), reporter);
@@ -737,7 +869,7 @@ export const REASON_EXISTED = 'the file already existed';
  * @property {string} destination Project-relative, forward slashes.
  * @property {string | null} source Plugin-relative, forward slashes.
  * @property {string | Buffer} [content] Absent for a prune, a keep, and a drop.
- * @property {'skill'|'agent'|'dev-doc'|'format'|'shared'|'extra'|'stale'} kind
+ * @property {'skill'|'command'|'agent'|'dev-doc'|'format'|'shared'|'extra'|'stale'} kind
  * @property {string} name
  * @property {'write'|'overwrite'|'none'|'conflict'|'force'|'adopt'|'skip'|'prune'|'keep'|'drop'} action
  * @property {string | null} label The report label, null when the row is quiet.
@@ -1221,9 +1353,14 @@ export function actionLine(item) {
   return `  ${item.label}: ${item.destination}`;
 }
 
-/** The section heading of each upgrade group, in print order. */
+/**
+ * The section heading of each upgrade group, in print order. A group with
+ * no printable action prints no heading, so the command group never prints
+ * for a plan that holds no command item.
+ */
 const UPGRADE_GROUPS = [
   ['skill', '📋 Installing command skills...'],
+  ['command', '⌨️ Installing command files...'],
   ['agent', '🤖 Installing agent templates...'],
   ['dev-doc', '📝 Installing feature doc templates...'],
   ['format', '📚 Installing format references...'],

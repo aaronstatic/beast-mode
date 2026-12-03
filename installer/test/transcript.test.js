@@ -7,17 +7,21 @@
 // answer across two readers, a current answer over a newer answer, the
 // newest of two current answers, the first answer of an id, a reader that
 // throws, a reader that cannot run, a reader with no transcript member, the
-// step check, the check of the "current" field, the merge order, the cut,
-// the relative file path, and the two renderers.
+// step check, the check of the "current" field, the merge order, the agent
+// labels, the cut, the relative file path, and the two renderers.
 //
 // The CLI tests call main() in this process with a Claude Code log tree
 // under os.tmpdir(). Each CLI test sets CLAUDE_CONFIG_DIR and DSH_HOME on
 // process.env to temp trees, deletes CLAUDE_CODE_SESSION_ID or sets it to a
-// session of the tree, and restores all three in a finally block, because
+// session of the tree, and restores every value in a finally block, because
 // the command asks every reader of the registry with process.env, and Claude
-// Code exports CLAUDE_CODE_SESSION_ID to each tool shell. The core tests pass
-// an env object of their own, so no variable of the shell reaches a reader.
-// No test reads the real home directory, and no test writes into this repo.
+// Code exports CLAUDE_CODE_SESSION_ID to each tool shell. The same block
+// points XDG_DATA_HOME at an absent folder, and it deletes OPENCODE_DB and
+// OPENCODE_SESSION_ID. OpenCode keeps its store under XDG_DATA_HOME, else
+// under ~/.local/share, OPENCODE_DB names another store file, and OpenCode
+// exports OPENCODE_SESSION_ID to each tool shell. The core tests pass an env
+// object of their own, so no variable of the shell reaches a reader. No test
+// reads the real home directory, and no test writes into this repo.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -458,6 +462,65 @@ test('the merge orders the steps by time, keeps the named session first on a tie
   assert.deepEqual(found.counts, { steps: 11, users: 0, errors: 0, subagents: 3 });
 });
 
+test('a subagent label stays the first 8 characters of its id while no other subagent id shares them', () => {
+  // These are the labels of the 8-character rule alone, so a transcript with no clash keeps its bytes.
+  assert.deepEqual(core.agentLabels(['sess-1', 'sub-aaaa-1111', 'sub-bbbb-2222', 'sub-cccc-3333']), [
+    'main',
+    'sub-aaaa',
+    'sub-bbbb',
+    'sub-cccc',
+  ]);
+  // A subagent that shares 8 characters only with the named session keeps them, because the named session is "main".
+  // An id of 8 characters or fewer stays whole, also when it starts another id.
+  assert.deepEqual(core.agentLabels(['run-0001-main', 'run-0001-kid', 'abcdefgh', 'abc', 'abcdefg']), [
+    'main',
+    'run-0001',
+    'abcdefgh',
+    'abc',
+    'abcdefg',
+  ]);
+  // Two equal ids are one subagent, and one subagent does not clash with itself.
+  assert.deepEqual(core.agentLabels(['sess-1', 'same-id-0001', 'same-id-0001']), ['main', 'same-id-', 'same-id-']);
+});
+
+test('subagent ids that share 8 characters each take the shortest prefix that tells them apart, and the other labels stay', () => {
+  assert.deepEqual(
+    core.agentLabels(['sess-1', 'task-0001-a7f3', 'task-0001-b2c9', 'task-0002-c4d1', 'other-77-e5f6']),
+    ['main', 'task-0001-a', 'task-0001-b', 'task-0002', 'other-77']
+  );
+  // An id that starts another id takes its whole id.
+  assert.deepEqual(core.agentLabels(['sess-1', 'abcdefgh-2', 'abcdefgh']), ['main', 'abcdefgh-', 'abcdefgh']);
+
+  // Each Agent line carries the label of the step lines of its subagent.
+  const reader = fixtureReader('alpha', {
+    transcript: rawTranscript({
+      agents: [
+        { id: 'sess-1', steps: [rawStep({ text: 'm1', at: at(0) })] },
+        { id: 'task-0001-a7f3', steps: [rawStep({ text: 'a1', at: at(1) })] },
+        { id: 'task-0001-b2c9', steps: [rawStep({ text: 'b1', at: at(2) })] },
+        { id: 'other-77-e5f6', steps: [rawStep({ text: 'o1', at: at(3) })] },
+      ],
+    }),
+    notes: [],
+  });
+  const found = collect({ alpha: reader }).transcript;
+  assert.ok(found);
+  assert.deepEqual(core.renderFile(found), [
+    '# Transcript of session sess-1',
+    'Harness: alpha. Kind: parent. Started: 2026-03-01 10:00 UTC. Last write: 2026-03-01 11:00 UTC.',
+    'Steps: 4. User messages: 0. Errors: 0. Subagents: 3.',
+    'Agent task-0001-a: task-0001-a7f3, 1 steps, first step 2.',
+    'Agent task-0001-b: task-0001-b2c9, 1 steps, first step 3.',
+    'Agent other-77: other-77-e5f6, 1 steps, first step 4.',
+    'Times are UTC. One line for each step: the number, the time, the agent, the kind, the tool, the file, the text, and the error.',
+    '',
+    '1 10:00 main shell Bash - | m1',
+    '2 10:01 task-0001-a shell Bash - | a1',
+    '3 10:02 task-0001-b shell Bash - | b1',
+    '4 10:03 other-77 shell Bash - | o1',
+  ]);
+});
+
 test('a NUL or another control character of a step becomes a space, and a tab stays', () => {
   const bad = 'Exit code 1\nPK\u0003\u0004\u0000\u0000 bad\u007f end\tok';
   assert.equal(core.cutText(bad), 'Exit code 1 PK     bad  end\tok');
@@ -867,10 +930,12 @@ function createCliTree() {
 /**
  * Run one function with CLAUDE_CONFIG_DIR and DSH_HOME set on process.env,
  * and with CLAUDE_CODE_SESSION_ID set to "tree.session", or deleted when the
- * tree holds no session. Restore all three values in every case. Claude Code
+ * tree holds no session. Restore every value in every case. Claude Code
  * exports CLAUDE_CODE_SESSION_ID to each tool shell, and the Claude reader
  * picks that session with no id, so the variable of the shell never reaches
- * a test.
+ * a test. XDG_DATA_HOME points at an absent folder beside the tree, and
+ * OPENCODE_DB and OPENCODE_SESSION_ID are deleted, so no reader reads the
+ * OpenCode store of the host or picks the session of an OpenCode shell.
  *
  * @template T
  * @param {{ claudeRoot: string, dshRoot: string, session?: string }} tree
@@ -886,11 +951,18 @@ function withEnv(tree, fn) {
     BEAST_MODE_ZSTD: process.env.BEAST_MODE_ZSTD,
     ANTIGRAVITY_APP_DATA_DIR: process.env.ANTIGRAVITY_APP_DATA_DIR,
     ANTIGRAVITY_CONVERSATION_ID: process.env.ANTIGRAVITY_CONVERSATION_ID,
+    XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+    OPENCODE_DB: process.env.OPENCODE_DB,
+    OPENCODE_SESSION_ID: process.env.OPENCODE_SESSION_ID,
   };
   process.env.CLAUDE_CONFIG_DIR = tree.claudeRoot;
   process.env.DSH_HOME = tree.dshRoot;
   // No Antigravity data: the real ~/.gemini/antigravity-cli never reaches a test.
   process.env.ANTIGRAVITY_APP_DATA_DIR = path.join(tree.claudeRoot, '..', 'antigravity-absent');
+  // No OpenCode data: the store under the real ~/.local/share/opencode never reaches a test.
+  process.env.XDG_DATA_HOME = path.join(tree.claudeRoot, '..', 'xdg-data-absent');
+  delete process.env.OPENCODE_DB;
+  delete process.env.OPENCODE_SESSION_ID;
   delete process.env.ANTIGRAVITY_CONVERSATION_ID;
   delete process.env.DSH_SESSION_ID;
   delete process.env.BEAST_MODE_ZSTD;
@@ -1090,13 +1162,26 @@ test('transcript with no id reads the session of CLAUDE_CODE_SESSION_ID, and an 
   }
 });
 
-test('withEnv() deletes or sets CLAUDE_CODE_SESSION_ID, and restores it with CLAUDE_CONFIG_DIR and DSH_HOME', () => {
-  const names = ['CLAUDE_CONFIG_DIR', 'DSH_HOME', 'CLAUDE_CODE_SESSION_ID', 'DSH_SESSION_ID', 'BEAST_MODE_ZSTD'];
+test('withEnv() deletes or sets CLAUDE_CODE_SESSION_ID, points XDG_DATA_HOME at an absent folder, deletes the OpenCode variables, and restores every value', () => {
+  const names = [
+    'CLAUDE_CONFIG_DIR',
+    'DSH_HOME',
+    'CLAUDE_CODE_SESSION_ID',
+    'DSH_SESSION_ID',
+    'BEAST_MODE_ZSTD',
+    'XDG_DATA_HOME',
+    'OPENCODE_DB',
+    'OPENCODE_SESSION_ID',
+  ];
   const before = names.map((name) => process.env[name]);
   const tree = createCliTree();
   process.env.DSH_SESSION_ID = 'live-dsh';
   process.env.BEAST_MODE_ZSTD = '/live/zstd';
-  const live = ['live-dsh', '/live/zstd'];
+  process.env.XDG_DATA_HOME = '/live/xdg';
+  process.env.OPENCODE_DB = '/live/opencode.db';
+  process.env.OPENCODE_SESSION_ID = 'ses_live';
+  const liveNames = ['DSH_SESSION_ID', 'BEAST_MODE_ZSTD', 'XDG_DATA_HOME', 'OPENCODE_DB', 'OPENCODE_SESSION_ID'];
+  const live = ['live-dsh', '/live/zstd', '/live/xdg', '/live/opencode.db', 'ses_live'];
   try {
     withEnv(tree, () => {
       assert.equal(process.env.DSH_SESSION_ID, undefined);
@@ -1104,8 +1189,14 @@ test('withEnv() deletes or sets CLAUDE_CODE_SESSION_ID, and restores it with CLA
       assert.equal(process.env.CLAUDE_CONFIG_DIR, tree.claudeRoot);
       assert.equal(process.env.DSH_HOME, tree.dshRoot);
       assert.equal(process.env.CLAUDE_CODE_SESSION_ID, undefined);
+      // The OpenCode data root is a folder of the tree that no test creates.
+      const absent = path.join(tree.root, 'xdg-data-absent');
+      assert.equal(process.env.XDG_DATA_HOME, absent);
+      assert.equal(fs.existsSync(absent), false);
+      assert.equal(process.env.OPENCODE_DB, undefined);
+      assert.equal(process.env.OPENCODE_SESSION_ID, undefined);
     });
-    assert.deepEqual([process.env.DSH_SESSION_ID, process.env.BEAST_MODE_ZSTD], live);
+    assert.deepEqual(liveNames.map((name) => process.env[name]), live);
 
     withEnv({ ...tree, session: 'sess-cli' }, () => {
       assert.equal(process.env.CLAUDE_CODE_SESSION_ID, 'sess-cli');

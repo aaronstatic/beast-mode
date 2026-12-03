@@ -20,6 +20,14 @@ import { adapters, getAdapter } from '../adapters/index.js';
 import { GLOSSARY_DESTINATION, planInstall, planUpgrade, render } from '../lib/plan.js';
 import { apply } from '../lib/apply.js';
 import { manifestPath as buildManifestPath, read as readManifest } from '../lib/manifest.js';
+import {
+  SETTINGS_FILE,
+  checkValue as checkAgentModelValue,
+  emptySettings,
+  resolve as resolveStore,
+  settingsPath,
+  write as writeSettings,
+} from '../lib/settings.js';
 import { compose, readSections } from '../lib/glossary.js';
 import * as marker from '../lib/marker.js';
 import * as tokens from '../lib/tokens.js';
@@ -50,6 +58,7 @@ beast-mode --version
 
   --dry-run             install, upgrade          Print the full write plan. Change nothing.
   --force               upgrade                   Overwrite a conflicted file. Back it up first.
+  --agent-model <a>=<v> install, upgrade          Set the model of shipped agent <a>. Repeat per agent. "<a>=" removes it.
   --out <dir>           render                    The output directory. Required.
                         transcript                Write <session-id>.txt here. Print the summary only.
   --json                tokens                    Print one JSON object. Print nothing else.
@@ -197,6 +206,7 @@ function run(argv, { stdout, cwd, report, errorReport, env, runner }) {
       options: {
         'dry-run': { type: 'boolean' },
         force: { type: 'boolean' },
+        'agent-model': { type: 'string', multiple: true },
         out: { type: 'string' },
         json: { type: 'boolean' },
         days: { type: 'string' },
@@ -303,6 +313,28 @@ function run(argv, { stdout, cwd, report, errorReport, env, runner }) {
     }
   }
 
+  // "--agent-model" sets the model of one shipped agent of one harness, so
+  // only "install <harness>" and "upgrade <harness>" take it (section 5.12,
+  // rule 2). An adapter with no checkAgentModel() refuses it further down.
+  const rawAgentModels = values['agent-model'];
+  if (rawAgentModels !== undefined) {
+    if (command === 'upgrade' && !harness) {
+      throw new UsageError(
+        '"beast-mode upgrade" with no harness takes no "--agent-model" flag.',
+        'The flag sets the model of an agent of one harness, and "upgrade" with no harness upgrades every installed harness.',
+        'Run "beast-mode upgrade <harness> --agent-model <agent>=<value>" for one harness, ' +
+          'or run "beast-mode upgrade" with no "--agent-model".'
+      );
+    }
+    if (command !== 'install' && command !== 'upgrade') {
+      throw new UsageError(
+        `The "${command}" command takes no "--agent-model" flag.`,
+        'Only "beast-mode install <harness>" and "beast-mode upgrade <harness>" take "--agent-model".',
+        `Run "beast-mode ${command}${harness ? ` ${harness}` : ''}" with no "--agent-model".`
+      );
+    }
+  }
+
   if (command === 'status') {
     const projectRoot = values.project ? path.resolve(values.project) : cwd;
     return runStatus({ pluginRoot, projectRoot, report });
@@ -357,6 +389,18 @@ function run(argv, { stdout, cwd, report, errorReport, env, runner }) {
     return runRender({ adapter, pluginRoot, outDir: path.resolve(values.out), report });
   }
 
+  // The core reads a store and takes the flag only for an adapter that
+  // holds checkAgentModel(), so every other harness refuses the flag before
+  // any read.
+  if (rawAgentModels !== undefined && typeof adapter.checkAgentModel !== 'function') {
+    throw new UsageError(
+      `The "${adapter.id}" harness takes no "--agent-model" flag.`,
+      `The "${adapter.id}" adapter writes no agent model, so the flag has no effect on this harness.`,
+      `Run "beast-mode ${command} ${adapter.id}" with no "--agent-model".`
+    );
+  }
+  const agentModels = parseAgentModelFlags(rawAgentModels ?? []);
+
   const projectRoot = values.project ? path.resolve(values.project) : cwd;
 
   runGuards({ projectRoot, pluginRoot, harnessRoot: adapter.harnessRoot });
@@ -369,6 +413,7 @@ function run(argv, { stdout, cwd, report, errorReport, env, runner }) {
       report,
       dryRun: Boolean(values['dry-run']),
       force: Boolean(values.force),
+      agentModels,
     });
   }
 
@@ -378,7 +423,47 @@ function run(argv, { stdout, cwd, report, errorReport, env, runner }) {
     projectRoot,
     report,
     dryRun: Boolean(values['dry-run']),
+    agentModels,
   });
+}
+
+/**
+ * Parse the raw "--agent-model <agent>=<value>" flags of one run into a map
+ * keyed by the agent stem, in flag order (section 5.12, rule 1). The value
+ * starts after the first "=", and an empty value removes the stored model.
+ * A flag with no "=", a flag with no agent name, and an agent that two
+ * flags name each raise UsageError (exit 2). checkAgentModels() checks the
+ * agent against the source and the value against the adapter later, before
+ * any write.
+ *
+ * @param {string[]} raw
+ * @returns {Map<string, string>}
+ */
+function parseAgentModelFlags(raw) {
+  const shape = 'The flag takes "<agent>=<value>". An empty value, as in "<agent>=", removes the stored model.';
+  const retry = 'Run the command again with "--agent-model <agent>=<value>".';
+
+  /** @type {Map<string, string>} */
+  const flags = new Map();
+  for (const flag of raw) {
+    const at = flag.indexOf('=');
+    if (at === -1) {
+      throw new UsageError(`"--agent-model ${flag}" holds no "=".`, shape, retry);
+    }
+    const agent = flag.slice(0, at);
+    if (agent === '') {
+      throw new UsageError(`"--agent-model ${flag}" names no agent.`, shape, retry);
+    }
+    if (flags.has(agent)) {
+      throw new UsageError(
+        `"--agent-model" names the agent "${agent}" two times.`,
+        'One run takes one value per agent.',
+        `Keep one "--agent-model ${agent}=<value>" flag, then run the command again.`
+      );
+    }
+    flags.set(agent, flag.slice(at + 1));
+  }
+  return flags;
 }
 
 /**
@@ -555,22 +640,233 @@ function printStaleWarning({ adapter, projectRoot, report, harnesses, version, c
 }
 
 /**
- * @param {{ adapter: import('../adapters/index.js').Adapter, pluginRoot: string, projectRoot: string, report: ReturnType<typeof createReporter>, dryRun: boolean }} args
+ * Check every "--agent-model" value of one run (section 5.12, rule 1). The
+ * agent must be a shipped agent, an "agent" entry of the source, and a value
+ * that is not empty must pass checkAgentModel() of the adapter. Runs after
+ * readSource() and before any write, so a refusal (UsageError, exit 2)
+ * changes no file. run() refuses the flag for an adapter with no
+ * checkAgentModel(), so a run with a flag always reaches here with one.
+ *
+ * @param {{
+ *   agentModels: Map<string, string>,
+ *   source: { entries: import('../lib/source.js').Entry[] },
+ *   adapter: import('../adapters/index.js').Adapter,
+ * }} args
+ * @returns {void}
+ */
+function checkAgentModels({ agentModels, source, adapter }) {
+  if (agentModels.size === 0) return;
+
+  const shipped = shippedAgents(source);
+
+  for (const [agent, value] of agentModels) {
+    if (!shipped.includes(agent)) {
+      throw new UsageError(
+        `"--agent-model" names the agent "${agent}", which this plugin does not ship.`,
+        shipped.length > 0 ? `The shipped agents are: ${shipped.join(', ')}.` : 'This plugin ships no agent.',
+        'Name a shipped agent, then run the command again. The model of your own agent lives in its own file.'
+      );
+    }
+    if (value === '') continue;
+
+    const reason = checkAgentModelValue((text) => adapter.checkAgentModel?.(text), value);
+    if (reason !== null) {
+      throw new UsageError(
+        `"--agent-model ${agent}=${value}" holds a bad model value.`,
+        reason,
+        `Fix the value, or pass "--agent-model ${agent}=" to remove the stored model, then run the command again.`
+      );
+    }
+  }
+}
+
+/**
+ * The stem of every agent that the source ships, sorted.
+ *
+ * @param {{ entries: import('../lib/source.js').Entry[] }} source
+ * @returns {string[]}
+ */
+function shippedAgents(source) {
+  return source.entries
+    .filter((entry) => entry.kind === 'agent')
+    .map((entry) => entry.name)
+    .sort();
+}
+
+/**
+ * @typedef {Object} ResolvedSettings
+ * @property {import('../lib/settings.js').Settings} settings The merged settings of the run.
+ * @property {string | null} file The absolute store path, or null for an adapter with no store.
+ * @property {string[]} dropped The stored keys of an agent that the source does not ship.
+ * @property {string[]} changed The agents whose stored value a flag of this run changed.
+ */
+
+/**
+ * Resolve the settings of one harness run (section 5.12, rules 3 and 5). An
+ * adapter with no checkAgentModel() reads no store and takes an empty
+ * agentModels, so its render stays byte for byte. Any other adapter reads
+ * "<harnessRoot>/.beast-mode-settings.json" with resolve() of
+ * lib/settings.js, which merges the flag values of the run over the stored
+ * values first and checks the merged result after (code review CR-1). A
+ * flag therefore replaces or removes a bad stored value. A bad file, and a
+ * bad stored value that no flag names, raise UsageError (exit 2) before any
+ * write. A stored key of an agent that the source does not ship drops out.
+ *
+ * @param {{
+ *   adapter: import('../adapters/index.js').Adapter,
+ *   projectRoot: string,
+ *   agentModels: Map<string, string>,
+ *   source: { entries: import('../lib/source.js').Entry[] },
+ *   command: string,
+ * }} args
+ *   command is the command that the fix line of a bad stored value names:
+ *   "beast-mode install <harness>" or "beast-mode upgrade <harness>".
+ * @returns {ResolvedSettings}
+ */
+function resolveSettings({ adapter, projectRoot, agentModels, source, command }) {
+  if (typeof adapter.checkAgentModel !== 'function') {
+    return { settings: emptySettings(), file: null, dropped: [], changed: [] };
+  }
+
+  const file = settingsPath(projectRoot, adapter.harnessRoot);
+  const { settings, dropped, changed } = resolveStore({
+    path: file,
+    flags: agentModels,
+    agents: shippedAgents(source),
+    check: (text) => adapter.checkAgentModel?.(text),
+    command,
+  });
+  return { settings, file, dropped, changed };
+}
+
+/**
+ * Quote one shell word in single quotes, so a fix line that names a value
+ * with "#" or a space stays one word when the user pastes it.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function shellQuote(text) {
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Write the store of one harness after a good apply (section 5.12, rule 4),
+ * only when the run held an "--agent-model" flag. A dry run writes nothing
+ * and prints the path that a real run would write. The store carries no
+ * manifest entry, so no later run prunes it.
+ *
+ * After the store line, it prints one line that names the stored keys the
+ * write drops, because the source ships no agent of that name. Then one
+ * line for each agent whose model this run changed but whose file the run
+ * skipped, because the user edited it or already had it (code review CR-4).
+ * That file does not hold the new model, and "upgrade <harness> --force"
+ * writes it. An agent whose stored value this run kept is not named,
+ * because its skipped file can still hold that model from an earlier run.
+ *
+ * The files are on disk when the store write runs, and the store is not.
+ * A failed write therefore raises WriteFailureError (exit 6) whose fix
+ * names the one command that brings the store in line: "upgrade <harness>"
+ * with the same flags (code review CR-2). A second "install" exits 7, and
+ * a run with no flag renders the agents from the old store.
+ *
+ * @param {{
+ *   adapter: import('../adapters/index.js').Adapter,
+ *   report: ReturnType<typeof createReporter>,
+ *   resolved: ResolvedSettings,
+ *   agentModels: Map<string, string>,
+ *   actions: { destination: string, kind: string, name: string, action: string }[],
+ *   dryRun: boolean,
+ * }} args
+ *   actions holds the actions of the run as applied: the applied list of an
+ *   upgrade, so a write that apply() turned into a skip counts, else the
+ *   plan actions of an install.
+ * @returns {void}
+ */
+function saveSettings({ adapter, report, resolved, agentModels, actions, dryRun }) {
+  if (agentModels.size === 0 || resolved.file === null) return;
+
+  const shown = path.posix.join(adapter.harnessRoot, SETTINGS_FILE);
+  const names = Object.keys(resolved.settings.agentModels);
+  const held = names.length === 0 ? 'no agent model' : `the model of ${names.join(', ')}`;
+
+  if (dryRun) {
+    report.info(`Would write: ${shown}, with ${held}.`);
+  } else {
+    try {
+      writeSettings(resolved.file, resolved.settings);
+    } catch (err) {
+      // A fault with no system error code is a defect, so main() reports it.
+      if (!(err instanceof Error) || typeof (/** @type {any} */ (err).code) !== 'string') throw err;
+      const flags = [...agentModels]
+        .map(([agent, value]) => `--agent-model ${shellQuote(`${agent}=${value}`)}`)
+        .join(' ');
+      throw new WriteFailureError(
+        `Beast Mode wrote the files of "${adapter.id}", but not its settings store at "${resolved.file}".`,
+        err.message,
+        `Fix the cause, then run "beast-mode upgrade ${adapter.id} ${flags}". ` +
+          'Keep the same flags: a run without them renders the agents from the old store.'
+      );
+    }
+    report.info(`Agent models: ${shown} holds ${held}.`);
+  }
+
+  if (resolved.dropped.length > 0) {
+    const lead = dryRun ? 'Would drop:' : 'Agent models: dropped';
+    const which = resolved.dropped.length === 1 ? 'no agent of that name' : 'no agent of those names';
+    report.info(
+      `${lead} the model of ${resolved.dropped.join(', ')} from ${shown}, because this plugin ships ${which}.`
+    );
+  }
+
+  const changed = new Set(resolved.changed);
+  const state = dryRun ? 'would be skipped, so it would not hold' : 'was skipped, so it does not hold';
+  for (const item of actions) {
+    if (item.kind !== 'agent' || (item.action !== 'skip' && item.action !== 'conflict')) continue;
+    if (!changed.has(item.name) || !Object.hasOwn(resolved.settings.agentModels, item.name)) continue;
+    report.info(
+      `${item.destination} ${state} the stored model "${resolved.settings.agentModels[item.name]}". ` +
+        `Run \`beast-mode upgrade ${adapter.id} --force\` to write it. A backup runs first.`
+    );
+  }
+}
+
+/**
+ * Run "install". With "--agent-model" flags, the store of the harness takes
+ * the merged values after a good apply (section 5.12).
+ *
+ * @param {{ adapter: import('../adapters/index.js').Adapter, pluginRoot: string, projectRoot: string, report: ReturnType<typeof createReporter>, dryRun: boolean, agentModels?: Map<string, string> }} args
  * @returns {number}
  */
-function runInstall({ adapter, pluginRoot, projectRoot, report, dryRun }) {
+function runInstall({ adapter, pluginRoot, projectRoot, report, dryRun, agentModels = new Map() }) {
   const source = readSource({
     pluginRoot,
     harnessId: adapter.id,
     glossaryHarnessId: adapter.glossaryHarnessId,
   });
+  checkAgentModels({ agentModels, source, adapter });
 
   const manifestFile = buildManifestPath(projectRoot, adapter.harnessRoot);
   const manifest = readManifest({ path: manifestFile, harnessId: adapter.id });
 
+  // planInstall() refuses a project that holds a manifest (exit 7), so the
+  // fix line of a bad stored value names the upgrade there.
+  const resolved = resolveSettings({
+    adapter,
+    projectRoot,
+    agentModels,
+    source,
+    command: `beast-mode ${manifest ? 'upgrade' : 'install'} ${adapter.id}`,
+  });
+
   const composed = composeGlossary({ include: adapter.id, pluginRoot, projectRoot, report });
 
-  const { rendered } = render({ source, adapter, glossaryText: composed.glossaryText });
+  const { rendered } = render({
+    source,
+    adapter,
+    glossaryText: composed.glossaryText,
+    settings: resolved.settings,
+  });
   const plan = planInstall({
     rendered,
     projectRoot,
@@ -580,6 +876,7 @@ function runInstall({ adapter, pluginRoot, projectRoot, report, dryRun }) {
   });
 
   apply(plan, { projectRoot, pluginRoot, adapter, source, reporter: report, dryRun, mode: 'install' });
+  saveSettings({ adapter, report, resolved, agentModels, actions: plan.actions, dryRun });
 
   if (!dryRun) {
     recordRun({
@@ -608,24 +905,40 @@ function runInstall({ adapter, pluginRoot, projectRoot, report, dryRun }) {
  * Run "upgrade": read the source, read the manifest (a missing manifest
  * reads as null and takes the fallback rows of the decision table), render,
  * plan, and apply. A skip and a conflict both exit 0, so the calling
- * command keeps running and reads the skip list.
+ * command keeps running and reads the skip list. With "--agent-model"
+ * flags, the store of the harness takes the merged values after a good
+ * apply (section 5.12).
  *
- * @param {{ adapter: import('../adapters/index.js').Adapter, pluginRoot: string, projectRoot: string, report: ReturnType<typeof createReporter>, dryRun: boolean, force: boolean }} args
+ * @param {{ adapter: import('../adapters/index.js').Adapter, pluginRoot: string, projectRoot: string, report: ReturnType<typeof createReporter>, dryRun: boolean, force: boolean, agentModels?: Map<string, string> }} args
  * @returns {number}
  */
-function runUpgrade({ adapter, pluginRoot, projectRoot, report, dryRun, force }) {
+function runUpgrade({ adapter, pluginRoot, projectRoot, report, dryRun, force, agentModels = new Map() }) {
   const source = readSource({
     pluginRoot,
     harnessId: adapter.id,
     glossaryHarnessId: adapter.glossaryHarnessId,
   });
+  checkAgentModels({ agentModels, source, adapter });
 
   const manifestFile = buildManifestPath(projectRoot, adapter.harnessRoot);
   const manifest = readManifest({ path: manifestFile, harnessId: adapter.id });
 
+  const resolved = resolveSettings({
+    adapter,
+    projectRoot,
+    agentModels,
+    source,
+    command: `beast-mode upgrade ${adapter.id}`,
+  });
+
   const composed = composeGlossary({ include: adapter.id, pluginRoot, projectRoot, report });
 
-  const { rendered } = render({ source, adapter, glossaryText: composed.glossaryText });
+  const { rendered } = render({
+    source,
+    adapter,
+    glossaryText: composed.glossaryText,
+    settings: resolved.settings,
+  });
   const plan = planUpgrade({
     rendered,
     projectRoot,
@@ -635,7 +948,8 @@ function runUpgrade({ adapter, pluginRoot, projectRoot, report, dryRun, force })
     includeGitignoreAndDocs: true,
   });
 
-  apply(plan, { projectRoot, pluginRoot, adapter, source, reporter: report, dryRun, mode: 'upgrade' });
+  const result = apply(plan, { projectRoot, pluginRoot, adapter, source, reporter: report, dryRun, mode: 'upgrade' });
+  saveSettings({ adapter, report, resolved, agentModels, actions: result.applied ?? plan.actions, dryRun });
 
   if (!dryRun) {
     recordRun({
@@ -739,7 +1053,20 @@ function runUpgradeAll({ pluginRoot, projectRoot, report, dryRun, force }) {
       const manifestFile = buildManifestPath(projectRoot, adapter.harnessRoot);
       const manifest = readManifest({ path: manifestFile, harnessId: adapter.id });
 
-      const { rendered } = render({ source, adapter, glossaryText: composed.glossaryText });
+      // This batch takes no "--agent-model" flag, so it only reads the
+      // store, and writes none. A bad store raises UsageError here, which
+      // the catch below records for this harness alone, before this harness
+      // writes a file. Its fix line names "upgrade <harness>", because this
+      // batch refuses the flag.
+      const { settings } = resolveSettings({
+        adapter,
+        projectRoot,
+        agentModels: new Map(),
+        source,
+        command: `beast-mode upgrade ${adapter.id}`,
+      });
+
+      const { rendered } = render({ source, adapter, glossaryText: composed.glossaryText, settings });
       const plan = planUpgrade({
         rendered,
         projectRoot,
@@ -1027,7 +1354,8 @@ function runTranscript({ pluginRoot, projectRoot, report, stdout, sessionId, out
  * harness into a directory that holds no project, so there is no harness
  * set to resolve and no install to record. render() therefore falls back to
  * the source glossary bytes, and the output holds the one-harness base case
- * of section 3.2, byte for byte.
+ * of section 3.2, byte for byte. It reads no settings store either, so every
+ * agent renders with no stored model (section 5.12, rule 3).
  *
  * @param {{ adapter: import('../adapters/index.js').Adapter, pluginRoot: string, outDir: string, report: ReturnType<typeof createReporter> }} args
  * @returns {number}

@@ -1,6 +1,6 @@
 {
   "name": "beast-mode",
-  "version": "6.3.0",
+  "version": "6.4.1",
   "description": "Beast Mode workflow system for agent harnesses.",
   "type": "module",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "installer/",
     "templates/",
     "dsh/",
+    "opencode/",
     "!dsh/src/",
     "!dsh/test/",
     ".claude-plugin/plugin.json",
