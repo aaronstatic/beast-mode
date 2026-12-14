@@ -88,7 +88,7 @@ After installation, you're ready to start developing immediately.
 ```
 my-project/
   .claude/
-    skills/                 # The 31 command skills + your knowledge base (grows as you build)
+    skills/                 # The 30 command skills
     agents/                 # solution-architect + dev agents
   .beast-mode/
     templates/              # Doc templates
@@ -260,16 +260,6 @@ The master overview (`docs/overview.md`) tracks all your features in one place:
 
 Run this after completing a feature or finishing a major milestone. Claude scans all feature docs, updates the status table, notes cross-feature connections, and adds a changelog entry.
 
-### Building a Knowledge Base
-
-When a feature is complete, extract what you learned:
-
-```
-/document-feature user-auth
-```
-
-This creates skills in `.claude/skills/` with reusable patterns from your feature. Claude Code surfaces each skill automatically based on its `SKILL.md` `description`, so future features benefit from these patterns.
-
 ### Typical Feature Lifecycle
 
 ```
@@ -281,7 +271,6 @@ This creates skills in `.claude/skills/` with reusable patterns from your featur
 /continue-feature <name>  # Resume in new sessions
 /evaluate-feature <name>  # Verify it meets acceptance criteria
 /review-feature <name>    # Check code quality
-/document-feature <name>  # Extract reusable patterns
 /update-master            # Update the big picture
 ```
 
@@ -314,14 +303,6 @@ A higher-level review that looks at architecture, integration with other feature
 ```
 
 Evaluates a feature against its Definition of Done acceptance criteria using an independent evaluator agent. Unlike `/review-feature` (which checks code quality), this checks whether the feature actually works as specified. Produces a structured report with PASS/FAIL verdicts per criterion.
-
-### /document-feature
-
-```
-/document-feature user-auth
-```
-
-Extracts reusable patterns from a completed feature and adds them to the project's skill system. Run this after completing a feature to build your project's knowledge base.
 
 ---
 
@@ -364,7 +345,6 @@ Without a feature name, `/fix-feature` processes all open bugs across the projec
 | `/review-feature <name>` | Quality check | Reviews code against best practices. Creates findings report. |
 | `/audit-feature <name>` | Architecture review | Audits architecture, integration, and code quality. |
 | `/evaluate-feature <name>` | Acceptance testing | Evaluates feature against Definition of Done criteria. |
-| `/document-feature <name>` | Feature complete | Extracts reusable patterns into the skills system. |
 | `/fix-bug <id>` | Bug fix | Fixes a specific bug by ID with feature context. |
 | `/fix-feature [name]` | Batch bug fix | Fixes all open bugs for a feature (or all bugs). |
 | `/create-epic <name>` | Group features | Creates a new epic to group related features together. |
@@ -420,7 +400,6 @@ This lets you ship something working quickly and iterate from there.
 | Done for the day | `/update-feature` |
 | Feature complete, want it reviewed | `/review-feature` |
 | Want to check a feature works as specified | `/evaluate-feature` |
-| Finished a big feature | `/document-feature` then `/update-master` |
 | Need to fix a bug | `/fix-bug` or `/fix-feature` |
 
 > **Remember:** Beast Mode is just a workflow layer on top of Claude Code. All the docs it creates are plain Markdown files you can read and edit yourself at any time. You're always in control.

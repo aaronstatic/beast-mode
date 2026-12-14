@@ -289,6 +289,33 @@ function dshOfficialHint(harness, command, found, env, platform) {
   return `Orca starts a dsh terminal tab as ${AGENT_PATH_BINARIES.dsh}, and only the official dsh is on PATH. The official dsh ships no terminal app. Install the launcher (npm install -g ${DSH_TUI_PACKAGE}), or set the command of this agent in .beast-mode/orca.json to a launcher of your own that starts a dsh terminal profile. Or use the chat route: set dsh to Chat in Orca (Settings > Agents), which needs only dsh, and add the Beast Mode bundle to the acp profile (${DSH_ACP_COMMAND}).`;
 }
 
+/**
+ * The hint of a dsh agent with a `model` whose tab the Orca setting opens as
+ * a terminal: Orca takes a dsh model only in a chat (Orca 1.4.290, #55852 and
+ * #56891), so that start is refused. Null in every other case, and for a
+ * forced `terminal`, which the schema already refuses with a model.
+ *
+ * @param {string} harness
+ * @param {{ surface: string, surfaceFrom: string }} facts The answer of surfaceFacts().
+ * @param {string | null} model The model of modelFacts().
+ * @returns {string | null}
+ */
+function dshModelHint(harness, facts, model) {
+  if (harness !== 'dsh' || model === null || facts.surface !== 'terminal' || facts.surfaceFrom !== 'orca-setting') return null;
+  return `This dsh agent names the model "${model}", and the Orca setting opens dsh as a terminal. Orca takes a dsh model only in a chat (Orca 1.4.290 or later): set "surface": "chat" on this agent in .beast-mode/orca.json, or set dsh to Chat in Orca (Settings > Agents).`;
+}
+
+/**
+ * Join the hints of one agent into one sentence run, or null for none.
+ *
+ * @param {(string | null)[]} hints
+ * @returns {string | null}
+ */
+function joinHints(hints) {
+  const shown = hints.filter((hint) => typeof hint === 'string' && hint.length > 0);
+  return shown.length > 0 ? shown.join(' ') : null;
+}
+
 /** The command that adds the Beast Mode bundle to the `acp` profile of a dsh home (CT14). */
 const DSH_ACP_COMMAND = 'dsh plugin --profile acp add beast-mode';
 
@@ -620,8 +647,9 @@ export function detect(ctx) {
     const facts = surfaceFacts(config.agents, harness.id, settings);
     const command = agentCommand(config.agents, harness.id, facts.surface);
     const found = findOnPath(command, ctx.env, platform);
-    const hint = dshOfficialHint(harness.id, command, found, ctx.env, platform);
-    return { id: harness.id, command, onPath: found !== null, path: found, usable: found !== null, ...facts, ...modelFacts(config.agents, harness.id), ...(hint ? { hint } : {}) };
+    const models = modelFacts(config.agents, harness.id);
+    const hint = joinHints([dshOfficialHint(harness.id, command, found, ctx.env, platform), dshModelHint(harness.id, facts, models.model)]);
+    return { id: harness.id, command, onPath: found !== null, path: found, usable: found !== null, ...facts, ...models, ...(hint ? { hint } : {}) };
   });
   const variants = variantFacts(config.agents, new Set(harnesses.map((harness) => harness.id)), ctx.env, platform, settings);
   const dshChat = harnesses.some((harness) => harness.id === 'dsh')
@@ -693,7 +721,8 @@ function variantFacts(agents, installed, env, platform, settings) {
     const command = agentCommand(agents, name, facts.surface);
     const found = findOnPath(command, env, platform);
     const isInstalled = installed.has(launch.harness);
-    const hint = dshOfficialHint(launch.harness, command, found, env, platform);
+    const models = modelFacts(agents, name);
+    const hint = joinHints([dshOfficialHint(launch.harness, command, found, env, platform), dshModelHint(launch.harness, facts, models.model)]);
     out.push({
       name,
       harness: launch.harness,
@@ -704,7 +733,7 @@ function variantFacts(agents, installed, env, platform, settings) {
       path: found,
       usable: isInstalled && found !== null,
       ...facts,
-      ...modelFacts(agents, name),
+      ...models,
       ...(hint ? { hint } : {}),
     });
   }

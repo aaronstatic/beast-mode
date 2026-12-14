@@ -1787,12 +1787,13 @@ test('forced chat close: a retained chat says that it stays open, with chatClose
 // The model and the effort of an agent (Phase 5)
 // ---------------------------------------------------------------------------
 
-test('agent-model and agent-effort: the installer-only check refuses another shape, dsh, a command line, and an effort with no model, at the key, after agent-surface', () => {
+test('agent-model and agent-effort: the installer-only check refuses another shape, a dsh terminal, a command line, and an effort with no model, at the key, after agent-surface', () => {
   const read = (/** @type {Record<string, unknown>} */ agents) => parseOrcaConfig(JSON.stringify({ version: 1, agents }));
   /** @type {[string, Record<string, unknown>, string, string][]} */
   const refused = [
-    ['dsh built-in', { dsh: { model: 'x1' } }, 'agent-model', '$.agents.dsh.model'],
-    ['dsh variant', { 'dsh-fast': { harness: 'dsh', model: 'x1' } }, 'agent-model', '$.agents.dsh-fast.model'],
+    ['a dsh terminal', { dsh: { surface: 'terminal', model: 'x1' } }, 'agent-model', '$.agents.dsh.model'],
+    ['a dsh variant terminal', { 'dsh-fast': { harness: 'dsh', surface: 'terminal', model: 'x1' } }, 'agent-model', '$.agents.dsh-fast.model'],
+    ['a dsh command', { dsh: { command: 'dsh-orca-max', model: 'x1' } }, 'agent-model', '$.agents.dsh.model'],
     ['a command', { claude: { command: 'claude-work', model: 'opus' } }, 'agent-model', '$.agents.claude.model'],
     ['an args word', { 'claude-opus': { harness: 'claude', args: ['--fast'], model: 'opus' } }, 'agent-model', '$.agents.claude-opus.model'],
     ['the empty string', { claude: { model: '' } }, 'agent-model', '$.agents.claude.model'],
@@ -1823,13 +1824,15 @@ test('agent-model and agent-effort: the installer-only check refuses another sha
     ['every character of the set', { claude: { model: 'A0._/:@+-z' } }],
     ['a model with an empty args list and a surface', { claude: { args: [], model: 'opus', surface: 'chat' } }],
     ['a dsh agent with no model', { dsh: { surface: 'chat' } }],
+    ['a dsh chat with a model and an effort', { dsh: { surface: 'chat', model: 'qwen-token-plan/qwen4-max', effort: 'high' } }],
+    ['a dsh variant on the orca surface with a model', { 'dsh-fast': { harness: 'dsh', model: 'qwen-token-plan/qwen3.8-flash' } }],
   ];
   for (const [name, agents] of allowed) assert.equal(read(agents).state, 'valid', name);
   // A broken model already has its problem: the effort is not refused a second time for "no model".
   assert.deepEqual(read({ claude: { model: 7, effort: 'high' } }), { state: 'invalid', problems: [{ code: 'agent-model', at: '$.agents.claude.model' }] });
   // One row with every new code, in the order surface, model, effort, after the shared problems.
   assert.deepEqual(
-    read({ claude: { surface: 'tab', model: 7, effort: 'High' }, dsh: { env: {}, model: 'x1' }, 'claude-b': { harness: 'claude', effort: 'high' } }),
+    read({ claude: { surface: 'tab', model: 7, effort: 'High' }, dsh: { env: {}, surface: 'terminal', model: 'x1' }, 'claude-b': { harness: 'claude', effort: 'high' } }),
     {
       state: 'invalid',
       problems: [
@@ -1861,6 +1864,7 @@ test('agentPrefs: model and effort answer the value that the check accepts, else
       'claude-badeffort': { harness: 'claude', model: 'opus', effort: 'High' },
       'claude-command': { harness: 'claude', command: 'claude-work', model: 'opus', effort: 'high' },
       'dsh-model': { harness: 'dsh', model: 'x1', effort: 'high' },
+      'dsh-terminal': { harness: 'dsh', surface: 'terminal', model: 'x1', effort: 'high' },
       opencode: { model: 'anthropic/claude-opus-4', surface: 'chat' },
     },
   };
@@ -1872,7 +1876,8 @@ test('agentPrefs: model and effort answer the value that the check accepts, else
     ['claude-shape', { surface: 'orca', model: null, effort: null }],
     ['claude-badeffort', { surface: 'orca', model: 'opus', effort: null }],
     ['claude-command', { surface: 'orca', model: null, effort: null }],
-    ['dsh-model', { surface: 'orca', model: null, effort: null }],
+    ['dsh-model', { surface: 'orca', model: 'x1', effort: 'high' }],
+    ['dsh-terminal', { surface: 'terminal', model: null, effort: null }],
     ['opencode', { surface: 'chat', model: 'anthropic/claude-opus-4', effort: null }],
     ['claude', { surface: 'orca', model: null, effort: null }],
   ];
@@ -2004,6 +2009,24 @@ test('failed start: a refused start of an agent with a model adds one say senten
       json.say
     );
     assert.equal(json.say.split('"model" key').length - 1, 1);
+    assert.equal(json.say.includes('dsh model'), false, json.say);
+  } finally {
+    removeFixture(root);
+  }
+  // A dsh agent with a model starts on the agent path with --model, and its refusal adds the chat sentence.
+  root = makeModelProject({ version: 1, orchestration: { stages: { implement: 'dsh-max', review: false } }, agents: { 'dsh-max': { harness: 'dsh', model: 'qwen-token-plan/qwen4-max' } } });
+  try {
+    const refused = failedAnswer('worker_start_failed', undefined, { taskId: 'task-1', dispatchId: 'disp-1', failedStage: 'admission' });
+    const fake = fakeRunner({ 'worker-start': refused });
+    const json = orcaStep(root, PHASE_1_START, { runner: fake.runner });
+    assert.deepEqual([json.ok, json.code], [false, 'start-failed']);
+    const start = fake.orca().find((args) => args[1] === 'worker-start');
+    assert.ok(start && start.includes('--agent') && start[start.indexOf('--agent') + 1] === 'dsh', JSON.stringify(start));
+    assert.equal(start[start.indexOf('--model') + 1], 'qwen-token-plan/qwen4-max', JSON.stringify(start));
+    assert.ok(
+      json.say.endsWith(' Orca takes a dsh model only in a chat, from Orca 1.4.290: set "surface": "chat" on "agents.dsh-max", or drop its "model" and pin the model in a dsh profile.'),
+      json.say
+    );
   } finally {
     removeFixture(root);
   }
@@ -2225,6 +2248,46 @@ function detectModelFacts(root, bin) {
   return detect({ runner, orca: FAKE_ORCA, projectRoot: root, env, platform: 'linux' });
 }
 
+test('detect: a dsh agent with a model that the Orca setting opens as a terminal gets the chat hint, and a dsh chat gets none', () => {
+  const root = createTempProjectRoot();
+  const bin = createTempProjectRoot();
+  const userData = createTempProjectRoot();
+  try {
+    installHarnesses(root, {
+      version: 1,
+      agents: {
+        dsh: { model: 'qwen-token-plan/qwen4-max' },
+        'dsh-flash': { harness: 'dsh', surface: 'chat', model: 'qwen-token-plan/qwen3.8-flash' },
+      },
+    });
+    for (const name of ['claude', 'dsh', 'dsh-tui']) {
+      fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(path.join(bin, name), 0o755);
+    }
+    fs.mkdirSync(path.join(userData, 'profiles', 'p1'), { recursive: true });
+    fs.writeFileSync(path.join(userData, 'orca-profile-index.json'), JSON.stringify({ activeProfileId: 'p1', profiles: [{ id: 'p1' }] }));
+    fs.writeFileSync(path.join(userData, 'profiles', 'p1', 'orca-data.json'), JSON.stringify({ settings: { nativeChatProviders: { dsh: false } } }));
+    /** @type {import('../lib/orca/exec.js').Runner} */
+    const runner = () => RUNNING;
+    const env = { PATH: bin, ORCA_CLI_COMMAND: FAKE_ORCA, HOME, XDG_CONFIG_HOME: path.join(HOME, '.config'), ORCA_USER_DATA_PATH: userData };
+    const facts = detect({ runner, orca: FAKE_ORCA, projectRoot: root, env, platform: 'linux' });
+    const dsh = facts.harnesses.find((/** @type {any} */ entry) => entry.id === 'dsh');
+    assert.deepEqual([dsh.surface, dsh.surfaceFrom, dsh.model], ['terminal', 'orca-setting', 'qwen-token-plan/qwen4-max']);
+    assert.ok(
+      typeof dsh.hint === 'string' &&
+        dsh.hint.includes('names the model "qwen-token-plan/qwen4-max", and the Orca setting opens dsh as a terminal') &&
+        dsh.hint.includes('set "surface": "chat" on this agent'),
+      dsh.hint
+    );
+    const flash = facts.variants.find((/** @type {any} */ entry) => entry.name === 'dsh-flash');
+    assert.equal(flash.hint, undefined);
+  } finally {
+    removeFixture(root);
+    removeFixture(bin);
+    removeFixture(userData);
+  }
+});
+
 test('detect: each harness and variant names model and effort, and a surface key of orca.json comes first with surfaceFrom orca.json', () => {
   const root = createTempProjectRoot();
   const bin = createTempProjectRoot();
@@ -2239,6 +2302,7 @@ test('detect: each harness and variant names model and effort, and a surface key
         'dsh-chat': { harness: 'dsh', surface: 'chat' },
         'claude-cli': { harness: 'claude', args: ['--fast'] },
         'claude-follow': { harness: 'claude', model: 'opus', surface: 'orca' },
+        'dsh-max': { harness: 'dsh', surface: 'chat', model: 'qwen-token-plan/qwen4-max', effort: 'high' },
       },
     });
     for (const name of ['claude', 'dsh', 'dsh-tui']) {
@@ -2257,6 +2321,8 @@ test('detect: each harness and variant names model and effort, and a surface key
     assert.deepEqual(shape(pick(facts.variants, 'name', 'dsh-chat')), ['chat', 'orca.json', true, null, null]);
     assert.deepEqual(shape(pick(facts.variants, 'name', 'claude-cli')), ['terminal', 'command', false, null, null]);
     assert.deepEqual(shape(pick(facts.variants, 'name', 'claude-follow')), ['unknown', 'unknown', true, 'opus', null], 'surface orca follows the Orca setting');
+    assert.deepEqual(shape(pick(facts.variants, 'name', 'dsh-max')), ['chat', 'orca.json', true, 'qwen-token-plan/qwen4-max', 'high']);
+    assert.equal(pick(facts.variants, 'name', 'dsh-max').hint, undefined, 'a dsh chat with a model has no hint');
     // A dsh variant whose surface is chat makes the dsh chat facts ask for the acp profile.
     assert.notEqual(facts.dshChat, null);
     for (const entry of [...facts.harnesses, ...facts.variants]) {

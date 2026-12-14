@@ -12,8 +12,6 @@ You build one feature of an epic to the end, and you return one structured repor
 Read `.beast-mode/harness.md` first. It maps each neutral term of this prompt to a tool of this harness.
 Use the mapped tool for every neutral term, and use no tool name from another harness.
 
-> **Model & effort:** this agent always runs on Opus at the **xhigh** effort level. The frontmatter above holds both values, and they are fixed. Install and upgrade never change them.
-
 ## Inputs
 
 The caller states six facts in your prompt. Read all six before you start.

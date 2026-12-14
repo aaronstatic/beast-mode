@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Beast Mode holds one copy of each command, agent, and reference file. That copy names no harness tool and no harness path. It writes a neutral term instead. A per-harness glossary at `.beast-mode/harness.md` maps each term to a real tool of the running harness. A new harness therefore costs one glossary file, not 31 command edits. A Claude Code install stays a plain file copy, so the symlink dogfooding in this repo keeps working.
+Beast Mode holds one copy of each command, agent, and reference file. That copy names no harness tool and no harness path. It writes a neutral term instead. A per-harness glossary at `.beast-mode/harness.md` maps each term to a real tool of the running harness. A new harness therefore costs one glossary file, not 30 command edits. A Claude Code install stays a plain file copy, so the symlink dogfooding in this repo keeps working.
 
 ---
 
@@ -19,7 +19,7 @@ beast-mode/
 │   ├── install-beast-mode.md, upgrade-beast-mode.md, install-statusline.md
 │   └── connect-discord.md, setup-*.md, integrate-web-app.md
 ├── templates/
-│   ├── skills/                         # 31 command skills, the canonical command source
+│   ├── skills/                         # 30 command skills, the canonical command source
 │   │   ├── plan-feature/SKILL.md
 │   │   ├── start-feature/SKILL.md
 │   │   └── ...                         # one folder per command, folder name = skill name
@@ -57,13 +57,13 @@ beast-mode/
 │   ├── harness.md                      # composed from templates/harness/<harness-id>.md
 │   ├── version.json                    # the shared version marker, core-owned, no manifest entry
 │   ├── epic-resolution.md              # from templates/formats/, one file per reference
-│   ├── agent-structure-example.md, skill-structure-example.md
+│   ├── agent-structure-example.md, orca-coordinator.md
 │   ├── mission-statement-template.md, technical-design-template.md
 │   ├── tool-rules.md, phase-handoff.md, interview.md
 │   └── templates/                      # from templates/dev-docs/
 │       └── implementation.md, context.md, tasks.md, epic-overview.md, epic-requirements.md, human-testing.md, inbox.md
 ├── .claude/                            # HARNESS-OWNED. Claude Code only.
-│   ├── skills/<name>/SKILL.md          # the 31 command skills
+│   ├── skills/<name>/SKILL.md          # the 30 command skills
 │   ├── agents/*.md                     # the shipped agents plus project agents
 │   └── .beast-mode-version
 └── docs/features/                      # the workflow output, unchanged
@@ -81,7 +81,7 @@ Five rules follow from this split.
 
 ## 4. The command skill format
 
-Each command is one file at `templates/skills/<name>/SKILL.md`. The body carries the whole command, because a slash command loads in full when the user runs it. Progressive disclosure applies to the skills that `/document-feature` writes in a user project. It does not apply to a command skill.
+Each command is one file at `templates/skills/<name>/SKILL.md`, of under 100 lines. The body holds the process of the command: the steps, the files that it reads and writes, and the points where the user decides. Detail that does not fit goes into one reference file, a shared file of `templates/formats/` or a resource file in the skill folder. A reference file links to no other file.
 
 ```yaml
 ---
@@ -154,7 +154,7 @@ The list holds two groups. Terms 1 to 10 and term 17 are the workflow terms. Eac
 
 ### 6.2 The canonical Harness block
 
-Every command carries the block below, directly above its `## Epic awareness` block. The text is identical in all 31 files. Copy it with no per-command change.
+Every command carries the block below, directly above its `## Epic awareness` block. The text is identical in all 30 files. Copy it with no per-command change.
 
 ```markdown
 ## Harness
@@ -252,5 +252,5 @@ The installer writes one output root per harness, plus one shared output root.
 5. Paste the Harness block of section 6.2 above the `## Epic awareness` block. Change no word.
 6. Keep `$ARGUMENTS` as the one token. Add no second token.
 7. Write `Agent:` in an example transcript. Do not name a harness product there.
-8. Keep the `━━━` banner blocks, the emoji status markers, and the section order of the command.
+8. Keep a `SKILL.md` under 100 lines. Write the process only: no role statement, no coding advice, no output banner, and no list of DO and DO NOT rules that restates the steps. Put detail that does not fit into one reference file, and link no further file from that file.
 9. The file tool names `Read`, `Write`, `Edit`, `Glob`, `Grep`, and `Bash` are portable and stay as they are.

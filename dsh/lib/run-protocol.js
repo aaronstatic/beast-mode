@@ -22,7 +22,7 @@
  */
 
 /**
- * The seven feature commands, in the button order of section 3.6. Each name
+ * The six feature commands, in the button order of section 3.6. Each name
  * is bare, with no leading slash. The list matches `BEAST_FEATURE_COMMANDS`
  * in `web/src/frontend/runner.ts`, and one drift test binds the pair.
  */
@@ -33,7 +33,6 @@ export const FEATURE_COMMANDS = Object.freeze([
   'review-feature',
   'evaluate-feature',
   'fix-feature',
-  'document-feature',
 ]);
 
 /**

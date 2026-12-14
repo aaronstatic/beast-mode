@@ -137,7 +137,7 @@ With `"opencode-high": { "harness": "opencode", "command": "./scripts/opencode-h
 | `args` | optional. A list of at most 32 words, each by the word rule of `command` | `agent-args` |
 | `env` | refused | `agent-env` |
 | `surface` | optional. `"orca"` (follow the Orca setting, the default), `"chat"`, or `"terminal"` (see "Chat tabs") | `agent-surface`: another value, or `"chat"` with a command line (`command`, or an `args` word) |
-| `model` | optional. 1 to 128 characters of `[A-Za-z0-9._/:@+-]`, the first a letter or a digit | `agent-model`: another shape, the `dsh` harness, or a command line |
+| `model` | optional. 1 to 128 characters of `[A-Za-z0-9._/:@+-]`, the first a letter or a digit | `agent-model`: another shape, a dsh agent with `surface: "terminal"`, or a command line |
 | `effort` | optional. 1 to 32 characters of `[a-z0-9-]`, the first a letter | `agent-effort`: another shape, or no `model` (`--effort requires --model`) |
 
 - The launch command of an agent is its `command`, else the binary of its harness (`claude`, `dsh`, `agy`, or `opencode`), then the words of `args`, joined by one space. It holds at most 200 characters, else `agent-command` names the entry.
@@ -379,7 +379,8 @@ A variant sets the model of its tab with `model`, and the effort level with `eff
 ```
 
 - The step passes both values to `worker-start --agent` (the agent path) and to `agent launch` (the launch path). It never passes them to a `worker-start --terminal`, to a retry (Orca carries the model over), or to `terminal create`.
-- `model` is refused for the `dsh` harness (`dsh` has no `--model` flag) and for an agent with a command line: put the model in the command line. `effort` needs `model`. See "Agent variants" for the shape and the codes.
+- `model` is refused for an agent with a command line: put the model in the command line. `effort` needs `model`. See "Agent variants" for the shape and the codes.
+- **dsh takes a model in a chat only** (Orca 1.4.290 or later, Orca #55852 and #56891). A dsh chat sets the model and the effort over ACP (`session/set_config_option`), and `dsh-tui` has no model flag. So `model` is refused for a dsh agent with `surface: "terminal"`. Give a dsh agent with a model `surface: "chat"`, or leave `surface` out and set dsh to Chat in Orca: Orca refuses the start when its setting opens a terminal, and `/orca-setup` shows a hint for that case. The model is a value of the `acp` profile catalog, `provider/model` or a unique bare id, for example `"dsh-max": { "harness": "dsh", "surface": "chat", "model": "qwen-token-plan/qwen4-max", "effort": "high" }`. Run `orca agent models --agent dsh` to list them. A model that a dsh profile adds (an `llm-pi-ai` provider) must be in the patch layer of the `acp` profile, `~/.dsh/profiles/acp/cordis.patch.yml`. A dsh terminal still pins its model through a command line: a wrapper that passes `--patch <overlay>`.
 - The check proves the shape only. Orca checks the model and the effort against its own catalog at the start, and a refusal names the agent and the `model` key to change. The run never retries such a start by itself.
 - An OpenCode model in a new lane makes the worktree first, because Orca refuses an OpenCode model in a new worktree.
 - **A known limit.** The `model` shape refuses `#`, so an OpenCode `provider/model#variant` value is refused. A project script in `command` stays the way to give a tab a model with a `#variant` (see "Agent variants").

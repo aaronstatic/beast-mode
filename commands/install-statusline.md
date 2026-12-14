@@ -2,132 +2,30 @@
 description: "Install the Beast Mode statusline into the user's Claude Code settings. Adds a custom status bar showing folder + git status on line 1 and context/rate-limit progress bars on line 2. Usage: /install-statusline"
 ---
 
-You are installing the **Beast Mode statusline** into the user's Claude Code settings (`~/.claude/settings.json`).
-
-The statusline displays:
-
-- **Line 1** — `📁 folder 🌿 branch +staged ~modified ?untracked` (cached for 5s)
-- **Line 2** — `🧠 context-bar  ⏳ 5h-bar reset-in  📅 7d-bar reset-in`
-
-Bar colors are threshold-driven (green <70%, yellow 70–89%, red 90%+).
-
-The statusline script lives at `${CLAUDE_PLUGIN_ROOT}/scripts/statusline.sh`. This command writes its absolute path into the user's settings.
-
----
+Install the Beast Mode statusline into `~/.claude/settings.json`. Line 1 shows the folder and the git status. Line 2 shows bars for the context window and the 5-hour and 7-day rate limits. The script is `${CLAUDE_PLUGIN_ROOT}/scripts/statusline.sh`.
 
 ## Process
 
-### Step 1: Verify Prerequisites
+1. **Check `jq`.** The script needs it: `command -v jq`. Without it, name `apt install jq` or `brew install jq`, and stop.
+2. **Resolve the script path.** `${CLAUDE_PLUGIN_ROOT}` is not set when Claude Code runs the statusline, so the settings hold the absolute path: `realpath "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.sh"`. Run `chmod +x` on the script when it is not executable.
+3. **Check the settings.** When `~/.claude/settings.json` already holds a `statusLine` field, show its value, and ask with `AskUserQuestion`: "A statusLine is already configured. Replace it with the Beast Mode statusline?" For "Keep existing", stop.
+4. **Write the settings.** Copy `~/.claude/settings.json` to `~/.claude/settings.json.bak` first. Merge the field with `jq`, so that every other field stays as it is:
 
-The script depends on `jq`. Check that it's installed:
+   ```bash
+   tmp=$(mktemp)
+   jq --arg cmd "$SCRIPT_PATH" \
+      '.statusLine = {type: "command", command: $cmd, padding: 2}' \
+      ~/.claude/settings.json > "$tmp" && mv "$tmp" ~/.claude/settings.json
+   ```
 
-```bash
-command -v jq >/dev/null && echo "ok" || echo "missing"
-```
+   With no settings file, create one:
 
-If missing, tell the user how to install it (`apt install jq` / `brew install jq`) and stop.
+   ```bash
+   jq -n --arg cmd "$SCRIPT_PATH" \
+      '{statusLine: {type: "command", command: $cmd, padding: 2}}' \
+      > ~/.claude/settings.json
+   ```
 
-### Step 2: Resolve Absolute Script Path
-
-`${CLAUDE_PLUGIN_ROOT}` is set in this slash command's environment, but **not** when Claude Code later spawns the statusline. Resolve to an absolute path now:
-
-```bash
-realpath "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.sh"
-```
-
-Store the result as `SCRIPT_PATH`. Also confirm it's executable:
-
-```bash
-test -x "$SCRIPT_PATH" && echo "ok" || echo "not-executable"
-```
-
-If not executable, run `chmod +x "$SCRIPT_PATH"`.
-
-### Step 3: Check Existing Settings
-
-Read `~/.claude/settings.json`:
-
-```bash
-cat ~/.claude/settings.json 2>/dev/null
-```
-
-Three cases:
-
-1. **File missing** — create a new minimal settings.json in Step 4.
-2. **File exists, no `statusLine` field** — merge the new field in.
-3. **File exists with `statusLine` already set** — show the current value and ask via `AskUserQuestion`:
-
-   - Question: "A statusLine is already configured. Replace it with the Beast Mode statusline?"
-   - Options: "Replace it" / "Keep existing"
-
-   If the user keeps the existing one, stop.
-
-### Step 4: Write Settings
-
-Use `jq` to merge the new block in without disturbing other fields. This is safer than hand-editing JSON.
-
-**If the settings file exists:**
-
-```bash
-tmp=$(mktemp)
-jq --arg cmd "$SCRIPT_PATH" \
-   '.statusLine = {type: "command", command: $cmd, padding: 2}' \
-   ~/.claude/settings.json > "$tmp" && mv "$tmp" ~/.claude/settings.json
-```
-
-**If the settings file is missing:**
-
-```bash
-jq -n --arg cmd "$SCRIPT_PATH" \
-   '{statusLine: {type: "command", command: $cmd, padding: 2}}' \
-   > ~/.claude/settings.json
-```
-
-After writing, verify it's still valid JSON:
-
-```bash
-jq . ~/.claude/settings.json >/dev/null && echo "ok" || echo "invalid"
-```
-
-If invalid, restore from a backup (always make `~/.claude/settings.json.bak` before the merge).
-
-### Step 5: Smoke Test the Script
-
-Run the script once with no stdin so it falls back to the bundled test JSON. This confirms it produces output before Claude Code calls it for real:
-
-```bash
-"$SCRIPT_PATH"
-```
-
-Expect two lines of output. If the script errors, surface the error and tell the user to check `jq` is installed and the script path is readable.
-
-### Step 6: Summary
-
-Display:
-
-```
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  BEAST MODE STATUSLINE INSTALLED
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Settings updated: ~/.claude/settings.json
-Script path:     <SCRIPT_PATH>
-
-Settings reload automatically — the statusline
-will appear at the bottom of the interface on
-your next message.
-
-To remove later: delete the "statusLine" block
-from ~/.claude/settings.json, or run
-/statusline delete.
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-```
-
----
-
-## Important Notes
-
-- **Always back up** `~/.claude/settings.json` to `~/.claude/settings.json.bak` before modifying it. Restore from the backup if `jq` validation fails after the merge.
-- **Do not expand `${CLAUDE_PLUGIN_ROOT}` literally** into settings.json — that env var isn't set when Claude Code spawns the statusline command. Always write the resolved absolute path.
-- **Do not edit settings.json by string substitution.** Use `jq` so other fields (`permissions`, `enabledPlugins`, `hooks`, etc.) are preserved exactly.
-- The statusline only runs after the user accepts the workspace trust dialog. If they see `statusline skipped · restart to fix`, they need to restart Claude Code and accept the prompt.
+   Check the result with `jq . ~/.claude/settings.json`. When it is not valid JSON, restore the backup.
+5. **Test the script.** Run `"$SCRIPT_PATH"` with no input: it prints two lines from its bundled test data. On an error, show it.
+6. **Summarize:** the settings file, the script path, and how to remove the statusline (delete the `statusLine` block, or run `/statusline delete`). The settings reload on their own. The statusline runs only after the user accepts the workspace trust dialog: `statusline skipped · restart to fix` means a restart of Claude Code.

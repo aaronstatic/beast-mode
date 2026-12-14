@@ -38,11 +38,11 @@ This sets up your project with command skills in `.claude/skills/`, agents, and 
 
 ## What's Included
 
-**31 command skills** covering a full feature-development lifecycle — planning, implementation, review, evaluation, bug tracking, epics, token reporting, session review, and Orca orchestration. See [Command Reference](docs/command-reference.md) for the full list.
+**30 command skills** covering a full feature-development lifecycle — planning, implementation, review, evaluation, bug tracking, epics, token reporting, session review, and Orca orchestration. See [Command Reference](docs/command-reference.md) for the full list.
 
 **Feature Docs** — Three Markdown files per feature (`implementation.md`, `context.md`, `tasks.md`) keep Claude's context alive across sessions. Nothing is lost between conversations.
 
-**Skills System** — Auto-activating best-practice libraries for your tech stack, built incrementally as you complete features via `/document-feature`.
+**Lean skills** — Each command is a `SKILL.md` of under 100 lines that holds the process only: the steps, the files, and the points where you decide. The model works the rest out from your code.
 
 **Agents** — Specialized sub-agents tuned by model and effort level (solution-architect on opus, standard dev on sonnet, advanced dev on opus for high-risk work).
 
@@ -64,7 +64,7 @@ This sets up your project with command skills in `.claude/skills/`, agents, and 
 
 - [New Project Quick Start](docs/new-project-quick-start.md) — starting a brand new project with Beast Mode
 - [Existing Project Quick Start](docs/existing-project-quick-start.md) — adding Beast Mode to a project that already has code
-- [Command Reference](docs/command-reference.md) — all 31 command skills
+- [Command Reference](docs/command-reference.md) — all 30 command skills
 - [Orca Orchestration](docs/orca-orchestration.md) — run a feature or an epic as Orca agent tabs
 - [Discord Bridge Setup](docs/discord-bridge-setup.md) — run Beast Mode workflows from any Discord channel
 - [Desktop MCP Setup](docs/desktop-mcp-setup.md) — manage projects from Claude Desktop, Cursor, or Windsurf

@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-14
+
+Minor release. No migration script. Every skill and every plugin command is rewritten as a short process file, `/document-feature` is removed, and the agents lose their role statements. `beast-mode upgrade` replaces each skill that the user did not edit, prunes the removed files, and adds `.beast-mode/orca-coordinator.md`.
+
+### Removed
+
+- **`/document-feature`.** A skill that restates the code goes out of date. The plugin ships 30 command skills, and a manifest holds 47 entries per harness (77 for opencode). `beast-mode upgrade` prunes the skill from a project when its hash still matches the manifest. The dsh panel, the web app, and the Discord bot no longer offer the command.
+
+- **`skill-structure-example.md`.** `/document-feature` was its one reader.
+
+### Changed
+
+- **Lean plugin commands.** The seven commands of `commands/` hold the process only, each under 100 lines (3,241 lines before, 396 after). `/upgrade-beast-mode` shows the changelog entries in place of its per-version notes, and it names an epic grouping in the summary in place of a question.
+- **Lean skills.** Every `SKILL.md` is under 100 lines now: the command skills (7,400 lines before, 1,500 after), and the install and upgrade skills of dsh and OpenCode. A skill holds the process of its command: the steps, the files, and the points where the user decides. The output banners, the DO and DO NOT lists, the review checklists, and the coding advice are gone. `/review-mobile` checks a version-gated rule against the current docs of the library in place of a fixed list.
+- **New format reference `orca-coordinator.md`.** `/orca-feature` and `/orca-epic` share one loop file at `.beast-mode/orca-coordinator.md`. With `skill-structure-example.md` gone, the install still writes 8 format references.
+- **Agents hold no role statement and no coding advice.** `solution-architect`, the dev agents of this repo, `agent-structure-example.md`, and the agent text that `/install-beast-mode` and `/upgrade-beast-mode` write describe the process and the project facts only. An advanced dev agent holds the same body as its standard agent.
+- **`/review-pr`** no longer sends pre-submit mode to a wrong step, and **`/evaluate-feature`** decides its verdict by the criteria, not by a percent band.
+- **A dsh agent takes `model` and `effort` in a chat.** Orca 1.4.290 sets the model and the effort of a dsh chat over ACP (Orca #55852, and #56891 for `worker-start` with only the official `dsh`). `agent-model` no longer refuses the `dsh` harness. It refuses a dsh agent with `surface: "terminal"`, because Orca refuses `--model` for a dsh terminal. A dsh agent on the `orca` surface passes, and Orca refuses the start when its Chat | CLI setting opens a terminal.
+- **A failed start of a dsh agent with a model** adds one sentence: Orca takes a dsh model only in a chat, so set `"surface": "chat"` on the agent, or drop its `model`.
+- **`detect`** adds a `hint` to a dsh agent with a model whose surface comes from an Orca setting that opens a terminal.
+
 ## [6.4.1] - 2026-12-03
 
 Patch release. Prepares the orca scripts for the native dsh support of Orca #55332, and runs the orca commands in chat tabs. No migration script. `.beast-mode/orca.json` gains three optional agent keys: `surface`, `model`, and `effort`. A file without them reads as before.

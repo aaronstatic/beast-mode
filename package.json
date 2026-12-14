@@ -1,6 +1,6 @@
 {
   "name": "beast-mode",
-  "version": "6.4.1",
+  "version": "6.5.0",
   "description": "Beast Mode workflow system for agent harnesses.",
   "type": "module",
   "license": "MIT",

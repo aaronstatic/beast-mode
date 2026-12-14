@@ -19,7 +19,7 @@ import { CANONICAL_TERMS } from '../lib/source.js';
  * skill, a new template, a new format) edits these three values on purpose,
  * here and nowhere else.
  */
-export const FOOTPRINT = { skills: 31, manifestEntries: 48, argumentNotes: 27 };
+export const FOOTPRINT = { skills: 30, manifestEntries: 47, argumentNotes: 26 };
 
 const DEFAULT_SKILL_NAME = 'one-skill';
 const DEFAULT_AGENT_NAME = 'one';

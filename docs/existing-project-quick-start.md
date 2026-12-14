@@ -328,14 +328,6 @@ A higher-level review that looks at architecture, integration with other feature
 
 Evaluates a feature against its Definition of Done acceptance criteria using an independent evaluator agent. Unlike `/review-feature` (which checks code quality), this checks whether the feature actually works as specified. Produces a structured report with PASS/FAIL verdicts per criterion.
 
-### /document-feature
-
-```
-/document-feature dashboard
-```
-
-Extracts reusable patterns from a completed feature and adds them to the project's skill system (`.claude/skills/`). This builds a knowledge base so future features benefit from lessons learned. Run this after completing a feature.
-
 ---
 
 ## 8. Bug Tracking & Fixes
@@ -377,7 +369,6 @@ Without a feature name, `/fix-feature` processes all open bugs across the projec
 | `/review-feature <name>` | Quality check | Reviews code against best practices. Creates findings report. |
 | `/audit-feature <name>` | Architecture review | Audits architecture, integration, and code quality. |
 | `/evaluate-feature <name>` | Acceptance testing | Evaluates feature against Definition of Done criteria. |
-| `/document-feature <name>` | Feature complete | Extracts reusable patterns into the skills system. |
 | `/fix-bug <id>` | Bug fix | Fixes a specific bug by ID with feature context. |
 | `/fix-feature [name]` | Batch bug fix | Fixes all open bugs for a feature (or all bugs). |
 | `/create-epic <name>` | Group features | Creates a new epic to group related features together. |
@@ -422,7 +413,6 @@ Claude Code has a context window (like short-term memory). Long conversations fi
 | You're done for the day | `/update-feature` |
 | A feature is done, you want it reviewed | `/review-feature` |
 | You want to check a feature actually works | `/evaluate-feature` |
-| You finished a big feature | `/document-feature` then `/update-master` |
 | Not sure what to build next | `/suggest-feature` |
 | You need to fix a bug | `/fix-bug` or `/fix-feature` |
 

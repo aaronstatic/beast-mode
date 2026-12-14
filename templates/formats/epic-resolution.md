@@ -190,7 +190,6 @@ Keep the block identical across commands except for one trailing clause naming w
 | `fix-feature` | and resolve `$ARGUMENTS` and each bug's `linkedFeature`; additionally, if `$ARGUMENTS` is a bare epic name, fix open bugs across all of the epic's child features. |
 | `audit-feature` | and resolve `<epic>/<feature>` (loading epic context) when the target is a feature inside an epic; descend into epic folders during the cross-feature scan; a bare epic name → ask which child feature to audit. |
 | `discover-feature` | and resolve `<epic>/<feature>` so discovery creates docs at the nested path when documenting a feature inside an epic. |
-| `document-feature` | and resolve `<epic>/<feature>` when documenting a feature inside an epic; a bare epic name → ask which child feature to document. |
 | `evaluate-feature` | and resolve `<epic>/<feature>` (passing epic context to the evaluator) when the target is a feature inside an epic; a bare epic name → ask which child feature to evaluate. |
 | `review-pr` | `$ARGUMENTS` is a PR number; when mapping changed files to feature docs (pr-notes, branch name) descend into epic folders and use the nested `<epic>/<feature>` path. |
 | `suggest-feature` | takes no argument; when surveying features, treat each epic as a unit (read `epic-overview.md`, descend into children) and a suggestion may be a new feature inside an existing epic (`<epic>/<feature>`). |

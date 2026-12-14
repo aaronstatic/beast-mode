@@ -6662,30 +6662,38 @@ test('fix 7: every wait names the backstop timer, and --wake timer judges an idl
   assert.deepEqual(assertAction(decideFeature(facts({ flags: { stop: true }, record: dsh, worker: busy })), 'wait').timer.run.slice(-3), ['--wake', 'timer', '--stop']);
 });
 
-test('fix 7: both coordinator skills follow the timer of a wait quietly, keep it the one background command, and /orca-setup asks for its settings', () => {
+test('fix 7: the coordinator rules follow the timer of a wait quietly, keep it the one background command, and /orca-setup asks for its settings', () => {
+  // The loop of both coordinator skills lives in one shared reference file.
+  const rules = fs.readFileSync(path.join(PLUGIN_ROOT, 'templates', 'formats', 'orca-coordinator.md'), 'utf8');
+  for (const part of [
+    '## 5. The backstop timer',
+    'When the action holds a `timer`, start it by section 5.',
+    '`<cli> orca next <target> --wake timer`',
+    '`sleep <seconds>`',
+    'It is the one background command of the run.',
+    'Apart from the timer, do not poll, sleep, or watch.',
+    // Fix 14: the timer is the wait line, which ends early on mail that Orca holds while it runs.
+    '1. Run the `wait` line of the timer as a shell command in the background',
+    'The `wait` line ends early when new mail that Orca has not delivered reaches the run',
+    '`orchestration.backstopSeconds`, default 600, and `orchestration.statusEveryMinutes`, default 30',
+    'So every `wait` holds a `timer`, for every tab and every agent',
+    'Orca can fail to deliver wakes to this tab itself',
+    '**A timer wake is a quiet check.**',
+    'post no message to the user',
+    'only when no such line went out in the last `statusEveryMinutes` minutes of the timer',
+    'Speak only when something goes wrong or a stage finishes.',
+  ]) {
+    assert.ok(rules.includes(part), `orca-coordinator.md lacks: ${part}`);
+  }
+  assert.ok(!rules.includes('a `wait` on a dsh tab holds a `timer`'));
   for (const [name, target] of [['orca-feature', '--feature <path>'], ['orca-epic', '--epic <epic>']]) {
     const skill = fs.readFileSync(path.join(PLUGIN_ROOT, 'templates', 'skills', name, 'SKILL.md'), 'utf8');
-    assert.ok(skill.includes('### The backstop timer'), name);
-    assert.ok(skill.includes('When the action holds a `timer`, start it by The backstop timer.'), name);
-    assert.ok(skill.includes(`\`beast-mode orca next ${target} --wake timer\``), name);
-    assert.ok(skill.includes('`sleep <seconds>`'), name);
-    assert.ok(skill.includes('Start no watch script and no background command, apart from the one timer of The backstop timer.'), name);
-    assert.ok(skill.includes('The one exception is the timer of The backstop timer'), name);
-    // Fix 14: the timer is the wait line, which ends early on mail that Orca holds while it runs.
-    assert.ok(skill.includes('1. Run the `wait` line of the timer as a shell command in the background'), name);
-    assert.ok(skill.includes('it ends early when new mail that Orca has not delivered reaches it. It runs no other Orca command.'), name);
-    assert.ok(skill.includes('one `wait` line, and then its `run` line.'), name);
-    assert.ok(skill.includes('`orchestration.backstopSeconds`, default 600, and `orchestration.statusEveryMinutes`, default 30'), name);
-    assert.ok(skill.includes('So every `wait` holds a `timer`, for every tab and every agent'), name);
-    assert.ok(skill.includes('Orca can fail to deliver wakes to this tab itself'), name);
-    assert.ok(!skill.includes('a `wait` on a dsh tab holds a `timer`'), name);
-    assert.ok(skill.includes('**A timer wake is a quiet check.** Run the check on every timer, and keep the chat quiet:'), name);
-    assert.ok(skill.includes('post no message to the user'), name);
-    assert.ok(skill.includes('only when no such line went out in the last `statusEveryMinutes` minutes of the timer'), name);
-    assert.ok(skill.includes('Speak only when something goes wrong or a stage finishes.'), name);
+    assert.ok(skill.includes('1. Read `.beast-mode/orca-coordinator.md`.'), name);
+    assert.ok(skill.includes(`\`<target>\` is \`${target}\``), name);
+    assert.ok(skill.includes(`\`beast-mode orca next ${target} --fresh\``), name);
   }
   const setup = fs.readFileSync(path.join(PLUGIN_ROOT, 'templates', 'skills', 'orca-setup', 'SKILL.md'), 'utf8');
-  for (const part of ['### Call 3: the backstop timer', '"backstopSeconds": 600,', '"statusEveryMinutes": 30,', 'Backstop timer: <n> s    Status line at most every: <n> min']) {
+  for (const part of ['**Call 3:** the backstop timer', '"backstopSeconds": 600,', '"statusEveryMinutes": 30,']) {
     assert.ok(setup.includes(part), `orca-setup lacks: ${part}`);
   }
 });
@@ -6994,15 +7002,18 @@ test('fix 9: next reads the run mail of an idle tab, and shows its open question
   }
 });
 
-test('fix 9: both coordinator skills act on the question action, and answer it with reply', () => {
-  for (const name of ['orca-feature', 'orca-epic']) {
-    const skill = fs.readFileSync(path.join(PLUGIN_ROOT, 'templates', 'skills', name, 'SKILL.md'), 'utf8');
-    assert.ok(skill.includes('| `question` | A tab asked a question that has no answer yet'), name);
-    assert.ok(skill.includes('with the `id` of the entry as the message id'), name);
-    assert.ok(skill.includes('When the user answers a question wake, or a question of a `question` action:'), name);
-    assert.ok(skill.includes('so `next` answers `question` for it'), name);
+test('fix 9: the coordinator rules act on the question action, and answer it with reply', () => {
+  const rules = fs.readFileSync(path.join(PLUGIN_ROOT, 'templates', 'formats', 'orca-coordinator.md'), 'utf8');
+  for (const part of [
+    '| `question` | A tab asked a question that has no answer yet',
+    'with the `id` of the entry as the message id',
+    'When the user answers a question wake, or a question of a `question` action:',
+    '`<cli> orca reply --id <message-id> --body-file .beast-mode/briefs/orca/answer.md`',
+    '`next` then answers `question` for it',
     // The quiet check of a timer wake (fix 7) still shows a question.
-    assert.ok(skill.includes('or it gives `stop`, `ask`, `question`, or a failed command'), name);
+    'or it gives `stop`, `ask`, `question`, or a failed command',
+  ]) {
+    assert.ok(rules.includes(part), `orca-coordinator.md lacks: ${part}`);
   }
 });
 

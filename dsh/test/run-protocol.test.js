@@ -3,7 +3,7 @@
 // Covers the run protocol of implementation.md section 3.6
 // (harness-support/dsh-web-panel, Phase 4): the two trust checks, the three
 // envelope checks, the command allow list, the reference pattern, and the
-// prompt text of each of the ten commands.
+// prompt text of each of the nine commands.
 //
 // The reject branches carry the test mass, because a passed message reaches
 // an agent as user input (Decision 9).
@@ -49,11 +49,11 @@ function message(overrides = {}) {
 // The command lists
 // ─────────────────────────────────────────────────────────────────────────
 
-test('the allow list holds the seven feature commands and the three epic commands', () => {
-  assert.equal(FEATURE_COMMANDS.length, 7);
+test('the allow list holds the six feature commands and the three epic commands', () => {
+  assert.equal(FEATURE_COMMANDS.length, 6);
   assert.equal(EPIC_COMMANDS.length, 3);
   assert.deepEqual(ALLOWED_COMMANDS, [...FEATURE_COMMANDS, ...EPIC_COMMANDS]);
-  assert.equal(ALLOWED_COMMANDS.length, 10);
+  assert.equal(ALLOWED_COMMANDS.length, 9);
 });
 
 test('every command name is bare, with no leading slash', () => {
@@ -143,7 +143,7 @@ test('parseRunMessage accepts a well-formed message and builds the prompt text',
   });
 });
 
-test('parseRunMessage builds "/<command> <ref>" for each of the ten commands', () => {
+test('parseRunMessage builds "/<command> <ref>" for each of the nine commands', () => {
   for (const command of ALLOWED_COMMANDS) {
     const parsed = parseRunMessage(message({ command, ref: 'demo' }));
     assert.ok(parsed !== null, `"${command}" must pass the allow list`);
@@ -277,7 +277,7 @@ test('the message constants match web/src/frontend/runner.ts', { skip: DRIFT_SKI
   );
 });
 
-test('the ten command names match web/src/frontend/runner.ts', { skip: DRIFT_SKIP }, () => {
+test('the nine command names match web/src/frontend/runner.ts', { skip: DRIFT_SKIP }, () => {
   const source = fs.readFileSync(RUNNER_SOURCE, 'utf8');
   assert.deepEqual(
     readCommandList(source, 'BEAST_FEATURE_COMMANDS'),

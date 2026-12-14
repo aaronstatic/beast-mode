@@ -50,7 +50,6 @@ const COMMAND_MAP: Record<string, string> = {
   audit: "audit-feature",
   update: "update-feature",
   discover: "discover-feature",
-  document: "document-feature",
   proceed: "proceed",
   autorun: "autorun-feature",
   fix: "fix-feature",

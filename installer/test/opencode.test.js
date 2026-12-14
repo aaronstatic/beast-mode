@@ -1215,5 +1215,5 @@ test('the OpenCode install skill holds name and description, names the question 
     assert.ok(!skill.includes(foreign), `the skill must not name ${foreign}`);
   }
   const lines = skill.split('\n').length - (skill.endsWith('\n') ? 1 : 0);
-  assert.ok(lines < 150, `the skill must stay under 150 lines, and it holds ${lines}`);
+  assert.ok(lines < 100, `the skill must stay under 100 lines, and it holds ${lines}`);
 });

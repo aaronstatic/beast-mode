@@ -47,8 +47,7 @@ var FEATURE_COMMANDS = Object.freeze([
   "update-feature",
   "review-feature",
   "evaluate-feature",
-  "fix-feature",
-  "document-feature"
+  "fix-feature"
 ]);
 var EPIC_COMMANDS = Object.freeze([
   "autorun-epic",

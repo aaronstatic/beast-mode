@@ -336,8 +336,12 @@ function entryHarness(name, entry) {
 
 /**
  * Does the `model` of an entry pass the rule of chat-tabs Decision 12: the
- * shape, not the `dsh` harness (dsh has no launch-time model), and no command
- * line (a command line opens its own terminal)? Pure.
+ * shape, no command line (a command line opens its own terminal), and for the
+ * `dsh` harness no forced `terminal` surface? Orca 1.4.290 takes a dsh model
+ * in a chat only (#55852, #56891): it refuses `--model` for a dsh terminal,
+ * because dsh-tui has no model flag, and a dsh chat sets the model over ACP.
+ * A dsh agent on the `orca` surface passes, and Orca refuses the start when
+ * its Chat | CLI setting opens a terminal. Pure.
  *
  * @param {string} name
  * @param {Record<string, unknown>} entry
@@ -347,7 +351,7 @@ function modelOk(name, entry) {
   return (
     typeof entry.model === 'string' &&
     AGENT_MODEL.test(entry.model) &&
-    entryHarness(name, entry) !== 'dsh' &&
+    !(entryHarness(name, entry) === 'dsh' && entry.surface === 'terminal') &&
     !hasCommandLine(entry)
   );
 }
@@ -358,7 +362,7 @@ function modelOk(name, entry) {
  * default surface is `orca`, and a broken value answers the default: a value
  * outside the three, and `chat` with a command line, which the schema
  * refuses. `model` and `effort` answer null when the key is absent or broken
- * (a bad shape, the `dsh` harness, or a command line for the model; a bad
+ * (a bad shape, a dsh terminal, or a command line for the model; a bad
  * shape or no valid model for the effort), so a caller never passes a value
  * that Orca always refuses. Null for a name that agentLaunch() answers null,
  * so a caller never reads the keys of an agent that does not exist.
@@ -474,7 +478,7 @@ function checkAgents(config, problem) {
  * `"chat"` with a command line (`command`, or an `args` word), because a
  * command line opens its own terminal. `terminal` with a command line is
  * valid: the command path opens a terminal anyway. Then `agent-model` at
- * `.model` (another shape, the `dsh` harness, or a command line) and
+ * `.model` (another shape, a dsh agent with `surface: "terminal"`, or a command line) and
  * `agent-effort` at `.effort` (another shape, or no `model` key). The pass skips an entry
  * that failed `agent-name` or `agent-not-object`, and it reads the first 32
  * entries only, as checkAgents() does. Its problems go through the same

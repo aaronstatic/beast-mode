@@ -106,14 +106,6 @@ export const commands = [
     )
     .addSubcommand((sub) =>
       sub
-        .setName("document")
-        .setDescription("Document a feature")
-        .addStringOption((opt) =>
-          opt.setName("feature").setDescription("Feature name (or epic/feature)").setRequired(true)
-        )
-    )
-    .addSubcommand((sub) =>
-      sub
         .setName("continue")
         .setDescription("Continue work on a feature or an epic")
         .addStringOption((opt) =>

@@ -29,7 +29,6 @@ All 31 slash commands installed by `/install-beast-mode`, grouped by category.
 | `/review-pr [PR-number]` | Independent PR review — GitHub-PR mode (with a number) or pre-submit mode (no number) |
 | `/audit-feature <name>` | Higher-level architecture, integration, and DX audit |
 | `/evaluate-feature <name>` | Evaluates a feature against its Definition of Done acceptance criteria using an independent evaluator agent |
-| `/document-feature <name>` | Extracts reusable patterns from a completed feature into the skills system |
 | `/review-ui` | Reviews UI code with a Live Browser Audit of the running app (visual, layout, accessibility) |
 | `/review-ux` | Persona-first UX review with rubrics, a friction inventory, and a live MCP audit |
 | `/review-mobile` | Mobile-specific review covering responsiveness, touch targets, and performance |
@@ -110,6 +109,5 @@ For a new feature:
 /start-feature <name>      # set up docs and begin
 /proceed                   # build (repeat)
 /evaluate-feature <name>   # verify against acceptance criteria
-/document-feature <name>   # extract patterns into skills
 /update-master             # update the big picture
 ```

@@ -376,12 +376,16 @@ function hostHint(run, detail) {
  *
  * @param {string} agent The agent name of the stage.
  * @param {string | null | undefined} model
+ * @param {string} [harness] The harness of the agent: a dsh model adds the chat sentence.
  * @returns {string}
  */
-function modelHint(agent, model) {
-  return typeof model === 'string' && model.length > 0
-    ? ` The agent "${agent}" starts with the model "${model}": if Orca refused it, change the "model" key of "agents.${agent}" in .beast-mode/orca.json.`
-    : '';
+function modelHint(agent, model, harness) {
+  if (typeof model !== 'string' || model.length === 0) return '';
+  const dsh =
+    harness === 'dsh'
+      ? ` Orca takes a dsh model only in a chat, from Orca 1.4.290: set "surface": "chat" on "agents.${agent}", or drop its "model" and pin the model in a dsh profile.`
+      : '';
+  return ` The agent "${agent}" starts with the model "${model}": if Orca refused it, change the "model" key of "agents.${agent}" in .beast-mode/orca.json.${dsh}`;
 }
 
 /**
@@ -2194,7 +2198,7 @@ function startStage(run, checked, site) {
       extra: { feature, stage, phase: phaseNumber, harness, retry, count: entry.count, ...launch.fields },
     });
   }
-  return refusal(step, 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model)}`, entry.detail, {
+  return refusal(step, 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model, harness)}`, entry.detail, {
     feature,
     stage,
     phase: phaseNumber,
@@ -2844,7 +2848,7 @@ function startNewLaneByCommand(run, { checked, record, failed, retry, stage, pla
   const result = isPlainObject(answer.result) ? answer.result : {};
   if (answer.kind !== 'ok' || typeof result.dispatchId !== 'string' || result.dispatchId.length === 0) {
     const entry = commandFailure(failedStartOf(answer, retry ? failed : null), command, launched);
-    return failedStart(tree.path, entry, 'start-failed', `${didNotStart}${modelHint(agent, model)}`);
+    return failedStart(tree.path, entry, 'start-failed', `${didNotStart}${modelHint(agent, model, harness)}`);
   }
   const launch = launchOf(command, launched);
   const active = {
@@ -3065,7 +3069,7 @@ function startNewLane(run, checked, facts) {
       // The start changed the state of Orca, so a lost write ends the run with the facts (CR-2).
       return recordUnwritable(step, err, { started: false, dispatchId: entry.dispatchId, taskId: entry.taskId, agent, detail: entry.detail, extra: fields });
     }
-    return refusal(step, entry.code === 'worktree-unknown' ? 'worktree-unknown' : 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model)}`, entry.detail, fields);
+    return refusal(step, entry.code === 'worktree-unknown' ? 'worktree-unknown' : 'start-failed', `${Label} of ${feature} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model, harness)}`, entry.detail, fields);
   };
   if (answer.kind !== 'ok' || typeof result.dispatchId !== 'string' || result.dispatchId.length === 0) {
     return failedStart(failedStartOf(answer, retry ? failed : null));
@@ -4700,7 +4704,7 @@ function stepStartEpic(run) {
       extra: { epic, feature: null, stage, phase: null, harness, retry, count: entry.count, ...launch.fields },
     });
   }
-  return refusal(step, 'start-failed', `${label.charAt(0).toUpperCase()}${label.slice(1)} of ${epic} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model)}`, entry.detail, {
+  return refusal(step, 'start-failed', `${label.charAt(0).toUpperCase()}${label.slice(1)} of ${epic} did not ${retry ? 'start on the retry' : 'start'}.${hostHint(run, entry.detail)}${modelHint(agent, model, harness)}`, entry.detail, {
     epic,
     feature: null,
     stage,
