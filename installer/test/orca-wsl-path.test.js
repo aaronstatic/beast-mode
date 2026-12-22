@@ -8,6 +8,7 @@ import {
   findLauncher,
   resolveOrcaHost,
   wrongHostSentence,
+  laneSelector,
 } from '../lib/orca/exec.js';
 
 test('windowsPathForWsl maps a Linux path to the wsl.localhost UNC form', () => {
@@ -33,6 +34,21 @@ test('orcaArgsForHost rewrites only the --spec-file value, on WSL only', () => {
   assert.equal(orcaArgsForHost(call.args, {}, 'linux'), call.args, 'plain Linux keeps the args');
   assert.equal(orcaArgsForHost(call.args, { WSL_DISTRO_NAME: 'Ubuntu' }, 'darwin'), call.args);
   assert.equal(orcaArgsForHost(call.args, { WSL_DISTRO_NAME: 'Ubuntu', ORCA_DEV_REPO_ROOT: '/r' }, 'linux'), call.args, 'orca-dev runs in Linux');
+});
+
+test('orcaArgsForHost rewrites a lane --worktree path: selector to the UNC form, on WSL only', () => {
+  const start = orcaCalls.workerStart({ specFile: '/home/u/p/s.md', agent: 'claude', placement: { worktree: laneSelector('/home/u/wt/ux') } });
+  const wsl = orcaArgsForHost(start.args, { WSL_DISTRO_NAME: 'Ubuntu' }, 'linux');
+  assert.equal(wsl[wsl.indexOf('--worktree') + 1], 'path:\\\\wsl.localhost\\Ubuntu\\home\\u\\wt\\ux');
+  assert.equal(wsl[wsl.indexOf('--spec-file') + 1], '\\\\wsl.localhost\\Ubuntu\\home\\u\\p\\s.md');
+  const rm = orcaCalls.worktreeRemove(laneSelector('/mnt/d/wt/ux'));
+  assert.equal(orcaArgsForHost(rm.args, { WSL_DISTRO_NAME: 'Ubuntu' }, 'linux')[3], 'path:D:\\wt\\ux');
+  const keep = ['worker-start', '--worktree', 'current', '--json'];
+  assert.deepEqual(orcaArgsForHost(keep, { WSL_DISTRO_NAME: 'Ubuntu' }, 'linux'), keep, 'current stays');
+  const branch = ['worker-start', '--worktree', 'branch:feat/x', '--json'];
+  assert.deepEqual(orcaArgsForHost(branch, { WSL_DISTRO_NAME: 'Ubuntu' }, 'linux'), branch, 'other selectors stay');
+  assert.equal(orcaArgsForHost(start.args, {}, 'linux'), start.args, 'plain Linux keeps the args');
+  assert.equal(orcaArgsForHost(start.args, { WSL_DISTRO_NAME: 'Ubuntu' }, 'linux', 'linux'), start.args, 'a Linux Orca CLI keeps the args');
 });
 
 // The real Linux launcher shape (~/.orca/cli/bin/orca), with placeholder paths.

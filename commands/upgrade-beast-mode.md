@@ -69,7 +69,7 @@ When `docs/mission-statement.md` or `docs/technical-design.md` is missing, ask w
 
 Show the old and the new version, the counts of the CLI summary, the backup path, and one line per changelog headline. Add these notes when they apply:
 
-- **Old hooks.** `.claude/hooks/` or `.claude/skills/skill-rules.json` is left from an early version. Beast Mode ships no project hook now, and the upgrade changed neither. The user may delete them.
+- **Old hooks.** `.claude/hooks/`, `.claude/formats/` (it holds `settings.hooks.json`), `.claude/skill-rules.template.json`, or `.claude/skills/skill-rules.json` is left from an early version. Beast Mode ships no project hook on any harness now, and the check of a finished phase is the gate. The upgrade changed none of them. The user may delete them.
 - **Epic grouping.** Two or more plain features share a name prefix, such as `editor-base` and `editor-ux`. Name `/create-epic <prefix> "<what the group covers>"`, which previews every change before it applies one. Do not run it.
 - **A restart.** A command skill that this upgrade added is visible after a restart of Claude Code.
 - **Rollback.** A backup at `.claude/.beast-mode-backup-<timestamp>/` mirrors the project layout. To roll back, copy each file to the same path under the project root, and delete `.claude/.beast-mode-manifest.json` and `.claude/.beast-mode-version`.

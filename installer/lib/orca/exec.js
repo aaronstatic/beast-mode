@@ -337,8 +337,9 @@ export function resolveOrcaHost(orca, env, platform, io = {}) {
 /**
  * The arguments of one Orca call with each file-path value in Windows form,
  * when the run is on WSL (`WSL_DISTRO_NAME` set) and the call goes to the
- * Windows app (not `orca-dev`, not a Linux Orca CLI). Only `--spec-file`
- * carries a file path today. A `linux` host keeps the Linux path. A
+ * Windows app (not `orca-dev`, not a Linux Orca CLI). Two values carry a
+ * path: `--spec-file`, and a `--worktree path:` selector of a lane. A
+ * `linux` host keeps the Linux path. A
  * `windows` host and an `unknown` one convert (the issue #10 default).
  *
  * @param {string[]} args
@@ -350,7 +351,15 @@ export function resolveOrcaHost(orca, env, platform, io = {}) {
 export function orcaArgsForHost(args, env, platform, host = 'unknown') {
   const distro = env.WSL_DISTRO_NAME;
   if (platform !== 'linux' || !distro || env.ORCA_DEV_REPO_ROOT || host === 'linux') return args;
-  return args.map((arg, i) => (i > 0 && args[i - 1] === '--spec-file' ? windowsPathForWsl(arg, distro) : arg));
+  return args.map((arg, i) => {
+    if (i === 0) return arg;
+    if (args[i - 1] === '--spec-file') return windowsPathForWsl(arg, distro);
+    // A lane's `path:` worktree selector (laneSelector). The Windows app's
+    // `worktree show` resolves a Linux path, but its `worker-start` answers
+    // selector_not_found for one and resolves only the UNC form.
+    if (args[i - 1] === '--worktree' && arg.startsWith('path:/')) return `path:${windowsPathForWsl(arg.slice(5), distro)}`;
+    return arg;
+  });
 }
 
 /**
@@ -779,7 +788,8 @@ export function normalizeWorker(answer) {
           // A tab that waits on a person is busy: the run waits, and no send reaches the tab. A turn that
           // its own background tasks hold open is busy too: Orca wakes the coordinator when it ends.
           if (word === 'working' || word === 'background' || waitsOnPerson(result)) return { state: 'busy', detail, terminal };
-          if (word === 'idle' || word === 'waiting' || word === 'blocked') return { state: 'idle', detail, terminal };
+          // `done`: the turn ended (an Antigravity Stop hook shows it so). The full shape above reads it as idle too.
+          if (word === 'idle' || word === 'done' || word === 'waiting' || word === 'blocked') return { state: 'idle', detail, terminal };
         }
         return { state: 'unknown', detail, terminal };
       default:

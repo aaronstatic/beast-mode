@@ -2,7 +2,7 @@
 
 **Harness:** dsh
 **Targets:** DeepSeek Harness 0.2.1-rc.3 (npm @deepseek-ai/dsh@0.2.1-rc.3, git tag dsh-v0.2.1-rc.3)
-**Last Updated:** 2026-11-18 19:58
+**Last Updated:** 2026-12-15 09:10
 
 This file maps each neutral term of a Beast Mode command to a tool of the DeepSeek Harness. Read the row before you act on the term. Use the mapped tool, and use no tool name from another harness.
 
@@ -35,6 +35,8 @@ This file maps each neutral term of a Beast Mode command to a tool of the DeepSe
 - The Beast Mode shared files live in `.beast-mode/`. Never write a harness path into them.
 - A command skill stays one folder deep, at `.agents/skills/<name>/SKILL.md`. dsh does not discover a nested skill.
 - dsh watches a skill root at depth 1. A new skill folder appears with no restart.
+- dsh reads every skill of a root when a session starts. It leaves out a skill file whose frontmatter is not valid YAML, or holds no `name` or no `description`, and it writes the reason only to its log. Put a `description` that holds a colon and a space in double quotes.
+- dsh compaction summarizes a loaded skill body and an agent result like any other message. When a `<compacted-summary>` message replaces the start of a run, load the skill of the running command again, and read `.beast-mode/phase-handoff.md` again, before the next phase.
 - The `skill` tool result states a base directory. Resolve a relative path against that directory.
 - Read the `<name>` agent file at `.agents/skills/<name>.md` first. Put its full body before the task in the prompt.
 - The `subagent` tool always starts the agent in the background and returns at once. It has no blocking option. The result arrives as a new message when the agent finishes. End the turn and wait for that message. Never wait with `sleep` or `list_agents`, because one measured run spent 15.6M prompt tokens in 67 poll steps.

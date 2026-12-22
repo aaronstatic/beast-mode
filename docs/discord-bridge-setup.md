@@ -1,5 +1,7 @@
 # Discord Bridge Setup Guide
 
+> **End-of-life.** The Discord Bridge gets no new features. For long or unattended runs, use Orca: see [Orca Orchestration](orca-orchestration.md). This guide stays for existing users.
+
 The Beast Mode Discord Bridge lets you run Beast Mode workflow commands from any Discord channel and watch Claude Code work in real-time — all from your phone or desktop.
 
 Join the Beast Mode community Discord: https://discord.gg/aWa6kasxYC
@@ -15,7 +17,8 @@ Before you start, you need:
 - **pm2** process manager — keeps the bot running 24/7
   Install: `npm install -g pm2` or `bun install -g pm2`
 - A **Discord bot application** (see Guided Setup below)
-- Claude Code with the Beast Mode plugin installed
+- Claude Code with the Beast Mode plugin installed. The bridge works with Claude Code only
+- The **`web/` folder** of the Beast Mode source, built with `bun install && bun run build`. The bot imports its dashboard package from there. The public release does not include `web/`, so the bot does not install from the public release alone
 
 ---
 
@@ -23,12 +26,12 @@ Before you start, you need:
 
 1. **Create a Discord bot** at https://discord.com/developers/applications
    - Bot tab: reset token, enable "Message Content Intent"
-   - OAuth2: grant `bot` + `applications.commands` scopes, add Send Messages / Create Threads / Manage Threads / Read Message History permissions
+   - OAuth2: grant `bot` + `applications.commands` scopes, add View Channels / Send Messages / Embed Links / Attach Files / Read Message History permissions
    - Invite the bot to your server
 
 2. **Run the setup wizard** in Claude Code:
    ```
-   /setup-discord-bridge
+   /beast-mode:setup-discord-bridge
    ```
    The wizard collects your bot token, server ID, channel mapping, user allowlist, generates an HMAC secret, installs dependencies, and starts the bot via pm2.
 
@@ -54,10 +57,10 @@ Discord Server
 |   Central Bot  (always running)   |
 |   pm2 process, port 3847          |
 |   Handles: slash commands,        |
-|   user auth, thread management,   |
+|   user auth, web dashboard,       |
 |   health-check polling            |
 +----------------+------------------+
-                 | HTTP (localhost only, HMAC-signed)
+                 | HTTP (HMAC-signed)
           +------+------+
           |             |
           v             v
@@ -73,7 +76,7 @@ Discord Server
 
 - **Central bot** runs persistently via pm2. One bot handles all projects.
 - **Per-project channels** run as MCP servers inside Claude Code. They start when Claude Code opens and stop when it closes.
-- All communication between bot and channels is over localhost HTTP, signed with per-project HMAC secrets.
+- The bot and the channels talk over HTTP, on localhost by default. Requests are signed with per-project HMAC secrets. See [Security Notes](#security-notes) for what is checked.
 
 ---
 
@@ -90,8 +93,7 @@ Discord Server
   },
   "allowedUsers": ["USER_SNOWFLAKE_ID"],
   "adminUsers": ["USER_SNOWFLAKE_ID"],
-  "botPort": 3847,
-  "threadAutoArchive": 60
+  "botPort": 3847
 }
 ```
 
@@ -103,8 +105,13 @@ Discord Server
 | `allowedUsers` | Discord user IDs who can run `/beast` commands |
 | `adminUsers` | Discord user IDs with admin privileges (also included in allowed) |
 | `botPort` | HTTP port the bot listens on (default: 3847) |
-| `threadAutoArchive` | Thread auto-archive minutes: 60, 1440, 4320, or 10080 (default: 60) |
 | `pathMappings` | Maps project names to local filesystem paths for remote projects (see [Remote Projects](#remote-projects-wsl--other-machines)) |
+| `clientId`, `clientSecret`, `webBaseUrl` | Discord OAuth2 login for the bot's web dashboard. Without them, nobody can log in to it |
+| `apiKeys` | Bearer tokens for the bot's `/api/*` routes (see [Desktop MCP Setup](desktop-mcp-setup.md)) |
+| `statusChannelId` | Discord channel that shows a live status message for all projects |
+| `remotes` | Other Beast Mode web servers to show in the dashboard: a list of `{ "name", "url", "token" }` |
+
+Only `botToken` and `guildId` are required.
 
 This file contains your bot token. Permissions are set to 600 (owner read-only) by the setup wizard.
 
@@ -122,15 +129,16 @@ This file contains your bot token. Permissions are set to 600 (owner read-only) 
 | Field | Description |
 |-------|-------------|
 | `projectName` | Unique slug for this project (must match `channelProjects` in bot config) |
-| `channelPort` | HTTP port this channel listens on (bot must be able to reach it) |
+| `channelPort` | HTTP port this channel listens on (bot must be able to reach it). Default: 3850 |
+| `channelHost` | Address the bot uses to reach this channel (default: `127.0.0.1`). Set it when the bot runs on another machine |
 | `botUrl` | Base URL for the central bot (default: `http://127.0.0.1:3847`) |
-| `hmacSecret` | 64-char hex HMAC secret (must match the bot's stored secret for this project) |
+| `hmacSecret` | 64-char hex HMAC secret (the channel sends it to the bot when it registers) |
 
 This file contains the HMAC secret. It is added to `.gitignore` by the setup wizard.
 
 ### Auto-managed project registry — `~/.config/beast-mode-discord/projects.json`
 
-Managed automatically by the bot. Lists all currently registered projects with their port, status, and last-seen timestamp. Do not edit manually.
+Managed automatically by the bot. Lists all currently registered projects with their path, host, port, HMAC secret, status, and last-seen timestamp. Do not edit it manually, and do not share it.
 
 ### MCP server declaration — `.mcp.json` (project root)
 
@@ -138,15 +146,18 @@ Managed automatically by the bot. Lists all currently registered projects with t
 {
   "mcpServers": {
     "beast-mode-discord": {
-      "command": "bun",
-      "args": ["run", "/path/to/plugin/channel/server.ts"],
+      "command": "/absolute/path/to/bun",
+      "args": [
+        "/path/to/plugin/channel/server.ts",
+        "--config=/path/to/project/.beast-mode-channel.json"
+      ],
       "env": {}
     }
   }
 }
 ```
 
-This tells Claude Code how to spawn the channel server. You must also start Claude Code with the channel flag:
+This tells Claude Code how to spawn the channel server. Without `--config`, the server reads `.beast-mode-channel.json` from its working directory. You must also start Claude Code with the channel flag:
 
 ```bash
 # During development / research preview:
@@ -176,8 +187,7 @@ After setup, these slash commands are available in mapped channels:
 | `/beast status` | Show all registered projects and their online/offline status |
 | `/beast update <feature>` | Update feature docs (context, tasks) |
 | `/beast update-master [feature]` | Update the project master overview (`docs/overview.md`) with latest progress |
-| `/beast discover <feature>` | Discover and document an existing feature |
-| `/beast document <feature>` | Document a completed feature |
+| `/beast discover <feature> [description]` | Discover and document an existing feature |
 | `/beast evaluate <feature>` | Evaluate a feature against its Definition of Done criteria |
 | `/beast review-ux [feature]` | Review UX quality of a feature or page |
 | `/beast review-pr [pr]` | Independent review of a PR (GitHub PR by number, or local changes pre-submit) |
@@ -190,7 +200,9 @@ After setup, these slash commands are available in mapped channels:
 | `/beast review-epic <epic>` | Review an epic holistically across all its features (integration + per-feature tech debt) |
 | `/beast upgrade` | Upgrade Beast Mode to the latest version |
 
-Commands create a thread in the channel where all progress updates and responses appear.
+Progress updates and responses appear in the channel where you ran the command. The bot creates no thread.
+
+A plain message in a mapped channel goes to Claude Code too, with its attachments. The bot ignores a message that starts with a mention of someone else, and a reply to someone else.
 
 ---
 
@@ -198,15 +210,17 @@ Commands create a thread in the channel where all progress updates and responses
 
 1. User runs `/beast plan my-feature` in a mapped Discord channel
 2. Bot validates the user is in the allowlist and the project is online
-3. Bot creates a Discord thread named `beast: plan my-feature`
+3. If the project is busy, the bot tells you that the command is queued. Claude Code runs it after the current task
 4. Bot POSTs the command to the channel's HTTP endpoint (HMAC-signed)
 5. Channel emits a `notifications/claude/channel` notification (official channels protocol)
 6. Claude Code receives it as a `<channel source="beast-mode-discord" command="plan-feature">` tag
 7. Claude reads the command and executes the corresponding Beast Mode workflow
-8. Claude calls `beast_progress` periodically — updates appear in the thread
-9. If Claude needs input, it calls `beast_ask` — question appears in thread, Claude waits
-10. Claude calls `beast_reply` with the final result — posted to thread
-11. Bot releases the concurrency lock and shortens the thread archive window
+8. Claude calls `beast_progress` periodically — updates appear in the channel
+9. If Claude needs input, it calls `beast_ask` — the question appears in the channel, and Claude waits. After 5 minutes with no answer (the default), Claude takes its recommended option, or stops
+10. Claude calls `beast_reply` with the final result — posted to the channel
+11. Bot releases the project's slot
+
+When Claude Code asks for a tool permission, the bot posts Approve and Deny buttons. Only the user who started the command can answer. No answer in 5 minutes counts as Deny.
 
 **Important:** Claude Code must be started with `--dangerously-load-development-channels server:beast-mode-discord` for channel notifications to be delivered. Without this flag, the MCP server connects and its tools work, but channel messages won't arrive.
 
@@ -216,20 +230,22 @@ Commands create a thread in the channel where all progress updates and responses
 
 ### HMAC signing
 
-Every HTTP request between the bot and a channel is signed with a per-project HMAC-SHA256 secret. The bot verifies the signature before processing any request. An attacker on localhost who doesn't know the secret cannot inject commands.
+The bot signs every command with a per-project HMAC-SHA256 secret, and the channel rejects a command with a wrong signature. So a process that doesn't know the secret cannot inject commands into a channel.
+
+The channel signs its requests too, but the bot does not verify them. The bot protects its internal routes (`/register`, `/progress`, `/reply`, `/ask`, and the others) by source address only: it accepts loopback and private network addresses, and refuses the rest.
 
 ### User allowlists
 
 Only Discord users listed in `allowedUsers` or `adminUsers` can run `/beast` commands. Non-allowlisted users receive an ephemeral "not authorised" message.
 
-### Localhost-only networking
+### Network exposure
 
-The bot HTTP server (port 3847) and all channel HTTP servers (port 3850+) listen on `127.0.0.1` only — they are not accessible from the network. All communication stays on the local machine.
+The bot HTTP server (port 3847) and all channel HTTP servers (port 3850+) listen on **all network interfaces**, not only on `127.0.0.1`. Any machine on your private network can reach them, and the internal routes of the bot trust that network. Use a firewall to limit both port ranges to the machines that need them.
 
 ### Rate limiting
 
-- Per-user: max 10 commands per hour (rolling window)
-- Per-project: max 1 concurrent command at a time
+- Per-user: max 60 commands per hour (rolling window)
+- Per-project: one command runs at a time. Later commands are queued, not refused
 
 ### Bot token
 
@@ -277,7 +293,7 @@ The bot polls each channel's health endpoint every 30 seconds. If a project show
 
 ### Channel can't reach bot on startup
 
-The channel retries registration up to 10 times (every 30 seconds). If you start Claude Code before pm2 has started the bot, wait 5 minutes and it will reconnect automatically.
+The channel retries registration up to 10 times (every 30 seconds). It also checks the bot every 60 seconds, and registers again when the bot comes back. If you start Claude Code before pm2 has started the bot, wait and it will reconnect.
 
 You can also check:
 ```bash
@@ -287,23 +303,24 @@ curl http://127.0.0.1:3847/health
 ### "Invalid signature" errors in channel logs
 
 The HMAC secret in `.beast-mode-channel.json` does not match what the bot has stored for that project. This can happen if:
-- The channel config was created manually with a different secret
+- `.beast-mode-channel.json` changed while Claude Code was running
+- Two projects use the same `channelPort`
 - The bot's `projects.json` was edited manually
 
-Solution: delete the project from `~/.config/beast-mode-discord/projects.json`, restart Claude Code, and the channel will re-register with the correct secret.
+Solution: give each project its own `channelPort`, then restart Claude Code. The channel registers again and sends the bot its current secret.
 
-### Command gets stuck (no response in thread)
+### Command gets stuck (no response in the channel)
 
-If a command is running for more than 30 minutes without a reply, the bot automatically releases the concurrency lock and posts a timeout error in the thread.
+If a project shows no activity for 30 minutes, the bot releases its slot and posts a notice in the channel. Each progress update resets the timer, and a pending question stops it. A long command that reports progress never times out.
 
 If a command gets stuck earlier:
 - Check Claude Code is responsive (not waiting on user input in the terminal)
-- Check for any errors in the thread
+- Check for any errors in the channel
 - You can restart the Claude Code session — the channel will re-register with the bot
 
 ### Multiple projects on the same machine
 
-Each project needs a unique `channelPort`. Use 3850 for the first project, 3851 for the second, etc. The setup wizard auto-detects port conflicts.
+Each project needs a unique `channelPort`. Use 3850 for the first project, 3851 for the second, etc. The setup commands pick the next free port.
 
 Each project also needs a unique `projectName` and a corresponding entry in `channelProjects` in the bot config.
 
@@ -313,7 +330,7 @@ Each project also needs a unique `projectName` and a corresponding entry in `cha
 
 ```bash
 # Start bot
-pm2 start /path/to/plugin/bot/ecosystem.config.js
+pm2 start /path/to/plugin/bot/ecosystem.config.cjs
 
 # Stop bot
 pm2 stop beast-mode-discord-bot
@@ -342,12 +359,13 @@ Log entries are structured JSON with `ts`, `level`, `component`, and `msg` field
 
 ## Updating the Bot Config
 
-To add a new project or channel mapping after initial setup:
+To add a new project after initial setup, run `/beast-mode:connect-discord` in that project. To do it by hand:
 
 1. Edit `~/.config/beast-mode-discord/config.json` — add to `channelProjects`
-2. Create `.beast-mode-channel.json` in the new project
-3. Restart the bot: `pm2 restart beast-mode-discord-bot`
-4. Open Claude Code in the new project
+2. Create `.beast-mode-channel.json` in the new project, with its own `channelPort` and `hmacSecret`
+3. Add the `beast-mode-discord` server to `.mcp.json` of the new project
+4. Restart the bot: `pm2 restart beast-mode-discord-bot`
+5. Start Claude Code in the new project with the channel flag
 
 To add a new allowed user:
 1. Edit `~/.config/beast-mode-discord/config.json` — add the user's snowflake ID to `allowedUsers`
@@ -359,7 +377,9 @@ To add a new allowed user:
 
 When a project runs on a different machine (e.g. WSL on a Windows PC), the Claude Code session and channel server work normally — commands arrive via Discord and Claude executes them on the remote machine. However, the **web app** can't access the project's files because the registered path is on the remote filesystem.
 
-The solution is to mount the remote project directory on the bot machine and add a `pathMappings` entry to the bot config.
+For the bot to reach the session, set `botUrl` and `channelHost` in the project's `.beast-mode-channel.json` to addresses that each machine can reach.
+
+There are two ways to show the files in the web app. Run a Beast Mode web server on the remote machine and add it to `remotes` in the bot config. Or mount the remote project directory on the bot machine and add a `pathMappings` entry, as the steps below show.
 
 ### 1. Enable SSH on the remote machine
 

@@ -35,7 +35,7 @@ For a feature inside an epic, every `docs/features/$ARGUMENTS/` path below is `d
 4. **Create `context.md`** from `.beast-mode/templates/context.md`. Set the feature name, the timestamp, the status "🟡 In Progress", the first phase of the plan as the current phase, and the first task as "What's Next".
 5. **Create `inbox.md`** from `.beast-mode/templates/inbox.md`, with the feature name and no item line. Keep an `inbox.md` that exists.
 6. **Create `tasks.md`** from `.beast-mode/templates/tasks.md`:
-   - Break each phase of the plan into tasks, under the same phase headings. A task names what to do, the files that it touches, and an estimate in steps (about six steps for one task, per section 1 of `.beast-mode/phase-handoff.md`).
+   - Break each phase of the plan into tasks, under the same phase headings. A task names what to do, the files that it touches, and an estimate in steps.
    - Copy the `**Demo:**` line and the `**Needs:**` line of each phase, word for word, right below its `## Phase` heading, as plain lines and never as `- [ ]` tasks. Keep the `(Base)` label of a heading. A phase with no Demo line gets no line.
    - Set the progress line to `0/<total> tasks complete (0%)`.
 7. **Summarize.** Show the folder, the files, and the task and phase counts. Name the next commands: `/proceed` for the next phase, `/proceed-advanced` for a hard phase, and `/update-feature $ARGUMENTS` before a compaction.

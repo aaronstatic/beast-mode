@@ -21,7 +21,7 @@ Three commands make up the feature:
 3. **Git.** The script creates one branch per run and commits on it.
 4. **Node 20 or later.** The script is part of the `beast-mode` installer CLI (`beast-mode orca`).
 5. **Beast Mode in the project, for each harness that a tab uses.** Each worker tab needs the Beast Mode files of its harness. `/orca-setup` offers only the agents that are installed and on `PATH`, and the agent variants whose harness is installed and whose binary is on `PATH`.
-6. **On WSL2, the Orca host.** `beast-mode orca` reads the first 8 KiB of the Orca launcher (`ORCA_CLI_COMMAND`, else `orca-ide` or `orca` on `PATH`) and finds where the Orca CLI runs. A Windows launcher (it runs `orca.exe` or calls `wslpath -w`, or it is in `wsl-managed-cli`) gets the spec path in Windows form: `\\wsl.localhost\<distro>\...`. A Linux launcher (a binary, or a script that runs `node` on `out/cli/index.js` at a Linux path) gets the Linux path as it is. An unknown launcher gets the Windows form. If a start fails because Orca could not read the spec path, the step says so and names `ORCA_CLI_COMMAND`. It never retries the start by itself. Set `BEAST_MODE_ORCA_HOST=linux` or `windows` to override the probe.
+6. **On WSL2, the Orca host.** `beast-mode orca` reads the first 8 KiB of the Orca launcher (`ORCA_CLI_COMMAND`, else `orca-ide` or `orca` on `PATH`) and finds where the Orca CLI runs. A Windows launcher (it runs `orca.exe` or calls `wslpath -w`, or it is in `wsl-managed-cli`) gets the spec path in Windows form: `\\wsl.localhost\<distro>\...`. A Linux launcher (a binary, or a script that runs `node` on `out/cli/index.js` at a Linux path) gets the Linux path as it is. An unknown launcher gets the Windows form. The `--worktree path:` selector of a lane takes the same form. If a start fails because Orca could not read the spec path, the step says so and names `ORCA_CLI_COMMAND`. It never retries the start by itself. Set `BEAST_MODE_ORCA_HOST=linux` or `windows` to override the probe.
 
 ---
 
@@ -30,7 +30,7 @@ Three commands make up the feature:
 Run `/orca-setup` one time per project. A run command stops with `orchestration-missing` until the settings exist.
 
 1. The command runs `beast-mode orca detect`. It finds the Orca CLI, the installed harnesses, and the current settings.
-2. It asks which agent runs each stage, how often a commit runs, and whether lanes run side by side. The agent variants of `agents` are choices too (see "Agent variants").
+2. It asks which agent runs each stage, how often a commit runs, whether lanes run side by side, and the backstop timer, the status cadence, and the step round cap. The agent variants of `agents` are choices too (see "Agent variants").
 3. It suggests custom steps (see "Custom steps").
 4. It writes the `orchestration` object of `.beast-mode/orca.json` with `beast-mode orca config --write`. The writer keeps every other key of the file in place, such as the `agents` of the launch settings. It refuses a bad value and leaves the file unchanged.
 
@@ -58,6 +58,7 @@ Commit `.beast-mode/orca.json`, so the team shares the settings.
 
 | Key | Value | Default | Problem code |
 |---|---|---|---|
+| `orchestration` | an object | none | `orchestration-not-object` |
 | `stages` | an object with only the six keys below | every default | `stages-not-object`, `stage-unknown` |
 | `stages.plan` | an agent: `"claude"`, `"dsh"`, `"antigravity"`, `"opencode"`, or a variant that `agents` defines | `"claude"` | `stage-agent` |
 | `stages.implement` | an agent | `"dsh"` | `stage-agent` |
@@ -357,12 +358,12 @@ Here the Claude phases open as chat tabs, the dsh phases open as terminals throu
 Orca's Chat mode for dsh runs `dsh --profile acp`, and it needs only the official `dsh` (no `dsh-tui`). The Beast Mode skills reach a dsh chat through the `acp` profile, so add the bundle to it:
 
 ```sh
-dsh plugin --profile acp add beast-mode
+dsh plugin --profile acp add github:aaronstatic/beast-mode
 ```
 
 - **The chat homes.** A dsh chat writes its session, and the sessions of its subagents, under `<chat home>/sessions/<project key>/`. The chat homes are the `DSH_HOME` of the dsh agent settings of Orca, the `DSH_HOME` of the environment, and `~/.dsh`, with a repeated folder counted once.
 - **A wrapper home does not apply.** Orca starts a chat with the `dsh` binary, never with the wrapper of `agents.dsh.command`. A `DSH_HOME` that only the wrapper script sets is not a chat home, and the bundle that you add through the wrapper profile does not reach a chat.
-- **`detect` reports it.** `dshChat` holds the chat homes with the state of the bundle in each (`present`, `no-profile`, `no-bundle`, or `unreadable`), `ready`, and a `hint` when no chat home holds the bundle: the command above. `/orca-setup` shows that hint when a dsh agent is a chat, or when only the official `dsh` is on PATH.
+- **`detect` reports it.** `dshChat` holds the chat homes with the state of the bundle in each (`present`, `no-profile`, `no-bundle`, or `unreadable`), `ready`, and a `hint` when no chat home holds the bundle. The hint names the short form `add beast-mode`, which fails, because the package is not on the npm registry. Use the command above. `/orca-setup` shows that hint when a dsh agent is a chat, or when only the official `dsh` is on PATH.
 - **No background wake.** A dsh chat gets no wake from Orca while its subagent runs, so the child-activity read (fix 2) is required for a dsh chat: it reads the chat homes. A dsh chat worker therefore waits the way an idle dsh terminal tab does.
 
 ### `model` and `effort`
@@ -409,7 +410,7 @@ The #50863 hold is a fact about a terminal coordinator only. The live behavior o
 
 You never run these steps by hand in a normal run. The commands run them. They are here for debugging.
 
-Every step prints one JSON object with `"schema": 1` and nothing else. Every decided outcome exits 0, a refusal included. A usage error exits 2.
+Every step prints one JSON object with `"schema": 1` and nothing else. Every decided outcome exits 0, a refusal included. A usage error exits 2, and an internal error exits 1.
 
 | Step | Does |
 |---|---|
@@ -422,6 +423,7 @@ Every step prints one JSON object with `"schema": 1` and nothing else. Every dec
 | `send` | Sends a worker a message: open tasks, a resume, a report request, or a missing verdict |
 | `reply` | Answers a question of a worker |
 | `note` | Writes a user message to the inbox, or sends it to the running tab. A tab that has ended its work (Orca reads its worker settled) gets no send, so no follow-up dispatch starts behind an ask or a close |
+| `timer` | Waits up to `--seconds <n>` as the backstop timer of a `wait`. It reads the run mail every 30 seconds, and it ends early on new mail that Orca has not delivered. Writes nothing |
 | `detect` | Reads the machine and the settings for `/orca-setup` |
 | `config` | Prints the settings. With `--write <file>`, writes the `orchestration` object |
 
@@ -435,7 +437,7 @@ A `start` action names its `path`: `agent` (`worker-start --agent`), `command` (
 |---|---|
 | `branch`, `start`, `send`, `commit`, `merge` | Runs the `run` line, then calls `next` |
 | `close` | Prints the slice block, runs the `run` line, then calls `next` |
-| `wait` | Ends its turn. Orca wakes it when a worker reports |
+| `wait` | Starts the `timer` of the action in the background, and ends its turn. Orca wakes it when a worker reports. When the timer ends first, it calls `next --wake timer` |
 | `ask` | Asks you with a select box (the tool to ask the user to choose), the recommended option first and marked (Recommended), and runs the line of the option that you pick. Wakes queue while the box is open, and Orca types them in after your answer. A harness with no such tool gets one plain chat message with numbered options |
 | `question` | A tab asked a question that has no answer yet. Asks it with the same select box, keeps the tag of the tab at its start, and sends your answer with `reply` |
 | `stop` | Shows the reason, the detail lines, and the fix, and ends the run |
@@ -482,7 +484,7 @@ The docs, git, and the Orca state are the state of record. The run record under 
 - No change to a shared or production environment.
 - No git command by the coordinator. The script owns every git call. A static test pins the verbs `push`, `pull`, `fetch`, `rebase`, `reset`, `stash`, `clean`, and `tag`, the delete flags, `--force`, `--no-verify`, and `shell: true`. A runtime test checks every argument of every git and Orca call. The static list does not hold `checkout` of a path.
 - No other Beast Mode command by the coordinator. The tabs run them.
-- No wait loop. The end of the coordinator turn is the wait.
+- No wait loop. The end of the coordinator turn is the wait, and the one background command is the backstop timer.
 - No call from an autorun flow. `/autorun-feature` and `/autorun-epic` do not call these commands.
 
 You push the branch and open the pull request yourself.

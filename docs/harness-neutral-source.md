@@ -1,12 +1,12 @@
 # Harness-Neutral Source - The Layout Contract
 
-**This file is the single source of truth for the Beast Mode source layout.** It states the directories, the frontmatter keys, the seventeen neutral terms, the canonical `## Harness` block, and the glossary file format. `installer-cli` reads this contract and renders the source into a harness layout. A harness author reads this contract and writes one new glossary. No command file restates a rule from here.
+**This file is the single source of truth for the Beast Mode source layout.** It states the directories, the frontmatter keys, the seventeen neutral terms, the canonical `## Harness` block, and the glossary file format. `installer-cli` reads this contract and renders the source into a harness layout. A harness author reads this contract and writes one new glossary and one new adapter. No command file restates a rule from here.
 
 ---
 
 ## 1. Purpose
 
-Beast Mode holds one copy of each command, agent, and reference file. That copy names no harness tool and no harness path. It writes a neutral term instead. A per-harness glossary at `.beast-mode/harness.md` maps each term to a real tool of the running harness. A new harness therefore costs one glossary file, not 30 command edits. A Claude Code install stays a plain file copy, so the symlink dogfooding in this repo keeps working.
+Beast Mode holds one copy of each command, agent, and reference file. That copy names no harness tool and no harness path. It writes a neutral term instead. A per-harness glossary at `.beast-mode/harness.md` maps each term to a real tool of the running harness. A new harness therefore costs one glossary file and one adapter, not 30 command edits. A Claude Code install stays a plain file copy, so the symlink dogfooding in this repo keeps working.
 
 ---
 
@@ -37,11 +37,13 @@ beast-mode/
 ├── installer/                          # the renderer: reads this contract, writes a harness layout
 │   ├── adapters/<id>.js                # one file per harness, id = templates/harness/<id>.md basename
 │   └── ...                             # bin/, lib/, test/ — see CLAUDE.md
-├── dsh/                                # the dsh bundle: patch, provider, and the two dsh-owned skills
+├── dsh/                                # the dsh bundle: patch, provider, web panel, and the two dsh-owned skills
+├── opencode/skills/                    # the OpenCode-owned install skill
 ├── package.json                        # root npm package, declares the dsh bundle patch
 ├── scripts/
 │   ├── migrate-v4-to-v5.sh             # old install layout -> new install layout
-│   └── dev-link.sh                     # rebuilds this repo's dogfood symlinks
+│   ├── dev-link.sh                     # rebuilds this repo's dogfood symlinks, then runs dev-dsh-sync.mjs
+│   └── dev-dsh-sync.mjs                # generates the dsh side of the dogfood layout
 └── docs/harness-neutral-source.md      # this file
 ```
 
@@ -65,14 +67,16 @@ beast-mode/
 ├── .claude/                            # HARNESS-OWNED. Claude Code only.
 │   ├── skills/<name>/SKILL.md          # the 30 command skills
 │   ├── agents/*.md                     # the shipped agents plus project agents
+│   ├── .beast-mode-manifest.json
 │   └── .beast-mode-version
+├── .agents/, .agent/, .opencode/       # HARNESS-OWNED. dsh, Antigravity, OpenCode. See section 8 rule 7.
 └── docs/features/                      # the workflow output, unchanged
 ```
 
 Five rules follow from this split.
 
 1. `.beast-mode/` holds the files that every harness reads. A command never writes a harness path into a shared file.
-2. `.claude/` holds the rendered files of one harness. Only `install-beast-mode`, `upgrade-beast-mode`, and `install-statusline` name it.
+2. `.claude/` holds the rendered files of one harness. No command skill names it. Only the Claude Code plugin commands of `commands/` do.
 3. `.beast-mode/` belongs in version control. A consumer project commits it. Only the backup directories and `.beast-mode/briefs/` stay ignored, because both hold derived data.
 4. `.beast-mode/version.json` owns the installed harness list and the root of each harness. `<harnessRoot>/.beast-mode-version` keeps its current path, and it alone owns the version of one harness.
 5. `.beast-mode/version.json` holds no manifest entry, the same way `.beast-mode/harness.md` holds none. A run rebuilds a version marker it cannot read from the per-harness manifests, so a broken marker never blocks an install.
@@ -110,7 +114,7 @@ Each agent is a flat markdown file. `templates/agents/<name>.md` holds a shipped
 ---
 name: solution-architect
 description: Creates technical implementation plans from requirements. Use when starting a new feature or need architectural guidance.
-tools: Read, Glob, Grep, Write, WebSearch
+tools: Read, Glob, Grep, Write, Edit, WebSearch
 model: opus
 effort: high
 color: white
@@ -193,7 +197,7 @@ The shape below is the contract that `installer-cli` checks against each source 
 
 **Harness:** claude-code
 **Targets:** Claude Code 2.1.267 and later
-**Last Updated:** 2026-09-10 05:05
+**Last Updated:** 2026-10-07 01:30
 
 ## Term map
 
@@ -210,7 +214,7 @@ The shape below is the contract that `installer-cli` checks against each source 
 Five contract rules.
 
 1. The file starts with one H1 title.
-2. The file carries a `**Harness:**` line with a kebab-case harness id.
+2. The file carries a `**Harness:**` line with a kebab-case harness id. It equals the `glossaryHarnessId` of the adapter, which is `claude-code` for the `claude` adapter and the adapter id for the other three.
 3. The file carries a `## Term map` table with the columns `Neutral term` and `This harness`.
 4. The left column holds every term of section 6.1, in the canonical order, with no extra row.
 5. A `## Notes` section holds anything that does not fit a row.
@@ -239,7 +243,7 @@ The installer writes one output root per harness, plus one shared output root.
 4. `installer-cli` owns the render step, the adapters, and the manifests. This contract owns the input shape only.
 5. The CLI writes one manifest per harness inside the harness root, at `<harnessRoot>/.beast-mode-manifest.json`. The manifest lists every source-backed file the CLI wrote, with a sha256. Three files carry no manifest entry, because the core synthesizes them rather than copying a source file: the version marker at `<harnessRoot>/.beast-mode-version`, `.beast-mode/harness.md`, and `.beast-mode/version.json`. The agent model store at `<harnessRoot>/.beast-mode-settings.json` carries no manifest entry either, because it holds the user's settings, not a rendered file. The CLI writes it only for an adapter that holds `checkAgentModel`, after a good apply of a run with an `--agent-model` flag. No run prunes it. The user may edit it, and the next upgrade renders the edit.
 6. A harness adapter lives at `installer/adapters/<id>.js`, where `<id>` is the basename of `templates/harness/<id>.md`. It implements `destination`, `mapFrontmatter`, `renderBody`, `extraFiles`, and `check`. It may also implement the optional member `commandFile(entry, data)`, which the core calls once per command skill with the parsed source frontmatter to place one command file inside the harness root. That file takes the kind `command`, which carries a manifest entry and follows the install skip rule and the 16-row upgrade table, so the installer never overwrites a user's own command file. `mapFrontmatter(entry, data, settings)` takes a third argument on every call, the probe included: the settings of the run, whose `agentModels` maps the stem of a shipped agent to its stored model. It is empty for an adapter with no `checkAgentModel`, for `render --out`, and when the store holds no value. An adapter may also implement the optional member `checkAgentModel(value)`, which returns null for a good model value, else one sentence that names the broken rule. Holding it opts the adapter into the flag `--agent-model <agent>=<value>` of `install` and `upgrade <harness>` and into the store of rule 5. Every other adapter refuses the flag and reads no store.
-7. The Claude adapter renders into `.claude/`. The dsh adapter renders into `.agents/`. A dsh agent renders as a flat skill, `.agents/skills/<name>.md`, with `user-invocable: false`. The Antigravity adapter renders the dsh shape into `.agent/`: skills at `.agent/skills/<name>/SKILL.md`, and each agent as the flat file `.agent/skills/<name>.md` with `user-invocable: false`. The OpenCode adapter renders into `.opencode/`: skills at `.opencode/skills/<name>/SKILL.md`, and each agent as a native subagent file at `.opencode/agents/<name>.md` that holds an allowlist frontmatter of `description` and `mode: subagent` (every other source key is dropped), then `model` when the store of rule 5 holds a value for the agent. A skill that holds `$ARGUMENTS` gains the OpenCode arguments note, which points at the `Arguments:` line of a command file.
+7. The Claude adapter renders into `.claude/`. The dsh adapter renders into `.agents/`. A dsh agent renders as a flat skill, `.agents/skills/<name>.md`, with `user-invocable: false`. The Antigravity adapter renders the dsh shape into `.agent/`: skills at `.agent/skills/<name>/SKILL.md`, and each agent as the flat file `.agent/skills/<name>.md` with `user-invocable: false`. On both, a skill that holds `$ARGUMENTS` gains an arguments note at the top of its body, because the harness does not substitute the token. The OpenCode adapter renders into `.opencode/`: skills at `.opencode/skills/<name>/SKILL.md`, and each agent as a native subagent file at `.opencode/agents/<name>.md` that holds an allowlist frontmatter of `description` and `mode: subagent` (every other source key is dropped), then `model` when the store of rule 5 holds a value for the agent. A skill that holds `$ARGUMENTS` gains the OpenCode arguments note, which points at the `Arguments:` line of a command file.
 
 ---
 

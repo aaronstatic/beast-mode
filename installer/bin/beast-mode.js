@@ -32,10 +32,11 @@ import { compose, readSections } from '../lib/glossary.js';
 import * as marker from '../lib/marker.js';
 import * as tokens from '../lib/tokens.js';
 import * as transcript from '../lib/transcript.js';
+import { runDashboard } from '../lib/dashboard.js';
 import { runOrca } from '../lib/orca/steps.js';
 import { getReader, readers } from '../readers/index.js';
 
-const COMMANDS = ['install', 'upgrade', 'render', 'status', 'tokens', 'transcript', 'orca'];
+const COMMANDS = ['install', 'upgrade', 'render', 'status', 'tokens', 'transcript', 'orca', 'dashboard'];
 
 /** The flags of the token report. Every other command refuses them. */
 const REPORT_ONLY_FLAGS = ['json', 'days'];
@@ -50,21 +51,28 @@ beast-mode status             [--project <dir>] [--plugin-root <dir>]
 beast-mode tokens             [--json] [--days <n>] [--project <dir>] [--plugin-root <dir>]
 beast-mode transcript [<session-id>] [--out <dir>] [--project <dir>] [--plugin-root <dir>]
 beast-mode orca <next|branch|start|close|commit|merge|reply|detect|config> --feature <path> [<step flags>] [--project <dir>] [--plugin-root <dir>]
+beast-mode dashboard setup    [--project <dir>]... [--port <n>] [--force]
+beast-mode dashboard <start|status|remove>
 beast-mode --help
 beast-mode --version
 
   "upgrade" with no harness upgrades every installed harness in this project.
   "transcript" with no session id reads the current session, else the newest parent session.
 
+  "dashboard setup" adds this project to the web dashboard, and runs the dashboard as a background service.
+  "dashboard start" runs it in this terminal. "dashboard remove" removes the service and keeps the settings.
+
   --dry-run             install, upgrade          Print the full write plan. Change nothing.
   --force               upgrade                   Overwrite a conflicted file. Back it up first.
+                        dashboard setup           Replace a dashboard service that this CLI did not write.
   --agent-model <a>=<v> install, upgrade          Set the model of shipped agent <a>. Repeat per agent. "<a>=" removes it.
   --out <dir>           render                    The output directory. Required.
                         transcript                Write <session-id>.txt here. Print the summary only.
   --json                tokens                    Print one JSON object. Print nothing else.
   --days <n>            tokens                    Report the last <n> days only. Defaults to every session.
+  --port <n>            dashboard setup           The dashboard port. Defaults to 4319.
   --project <dir>       all but render            The project root. Defaults to the working directory.
-  --plugin-root <dir>   all                       The plugin root. Defaults to the parent of installer/.
+  --plugin-root <dir>   all but dashboard         The plugin root. Defaults to the parent of installer/.
 
 Exit codes:
   0  success            1  source invalid      2  usage error       3  unknown harness
@@ -184,16 +192,25 @@ function parseDays(value) {
 function run(argv, { stdout, cwd, report, errorReport, env, runner }) {
   checkNodeVersion(process.versions.node);
 
-  // "orca" parses the flags of each step itself, so it takes the argument
-  // list before the main parse, and the six other commands keep their
-  // strict flag checks. lib/orca/steps.js sits three levels below the
-  // plugin root, so this file passes the default plugin root to it.
+  // "orca" and "dashboard" parse their own flags, so each takes the argument
+  // list before the main parse, and the other commands keep their strict
+  // flag checks. lib/orca/steps.js sits three levels below the plugin root,
+  // so this file passes the default plugin root to both.
   if (argv[0] === 'orca') {
     return runOrca(argv.slice(1), {
       stdout,
       cwd,
       env,
       runner,
+      pluginRoot: findPluginRoot(path.dirname(fileURLToPath(import.meta.url))),
+    });
+  }
+
+  if (argv[0] === 'dashboard' && !argv.includes('--help')) {
+    return runDashboard(argv.slice(1), {
+      cwd,
+      env,
+      report,
       pluginRoot: findPluginRoot(path.dirname(fileURLToPath(import.meta.url))),
     });
   }
@@ -250,13 +267,15 @@ function run(argv, { stdout, cwd, report, errorReport, env, runner }) {
     );
   }
 
-  // A flag before "orca" sends the arguments through the main parse, which
-  // knows no step flag. "orca" must lead the argument list.
-  if (command === 'orca') {
+  // A flag before "orca" or "dashboard" sends the arguments through the main
+  // parse, which knows no flag of theirs. Each must lead the argument list.
+  if (command === 'orca' || command === 'dashboard') {
     throw new UsageError(
-      'The "orca" command must come first on the command line.',
-      'A flag came before "orca", so the step flags did not reach the orca command.',
-      'Run "beast-mode orca <step> --feature <path> --project <dir>".'
+      `The "${command}" command must come first on the command line.`,
+      `A flag came before "${command}", so its flags did not reach it.`,
+      command === 'orca'
+        ? 'Run "beast-mode orca <step> --feature <path> --project <dir>".'
+        : 'Run "beast-mode dashboard setup --project <dir>".'
     );
   }
 
@@ -1402,8 +1421,17 @@ function runRender({ adapter, pluginRoot, outDir, report }) {
   return 0;
 }
 
-const isMainModule =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+/** `npm install -g` runs this file through a symlink, so compare the real paths. */
+function runsAsMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+const isMainModule = runsAsMain();
 
 if (isMainModule) {
   process.exitCode = main(process.argv.slice(2));

@@ -75,6 +75,8 @@ node {{BEAST_MODE_ROOT}}/installer/bin/beast-mode.js upgrade dsh --force
 
 Show the old and the new version, the backup path, the count of skipped files, and one line per changelog headline. Tell the user to commit `.beast-mode/` with the project.
 
+When `.claude/hooks/` or `.claude/formats/settings.hooks.json` exists, add one note: the file is left from an early version, Beast Mode ships no project hook on any harness, the check of a finished phase is the gate, and the user may delete it.
+
 ## Step 9: Offer the dev agent changes
 
 Edit an agent only after the user answers.

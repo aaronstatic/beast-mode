@@ -1402,6 +1402,9 @@ test('exec: worker-show answers normalize by fact O3, in the field view and the 
     [ok({ state: 'ready', liveness: 'live', activity: 'working' }), 'busy'],
     [ok({ state: 'ready', liveness: 'live', activity: 'idle' }), 'idle'],
     [ok({ state: 'ready', liveness: 'live', activity: 'waiting' }), 'idle'],
+    // A turn that ended: Antigravity's Stop hook makes Orca show `done`. Unknown here made the run wait for ever
+    // and never read the tab's undelivered mail (fix 7), so a reply sat unread for days.
+    [ok({ state: 'ready', stage: 'input_accepted', liveness: 'live', activity: 'done' }), 'idle'],
     [ok({ state: 'ready', liveness: 'exited' }), 'gone'],
     [ok({ state: 'ready', liveness: 'live', activity: 'waiting on its background task `subagent` (and 1 more), since 2026-12-03T00:00:00.000Z' }), 'busy'],
     [ok({ state: 'ready', liveness: 'live', activity: 'waiting on its background task, since 2026-12-03T00:00:00.000Z' }), 'busy'],

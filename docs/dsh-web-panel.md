@@ -2,7 +2,23 @@
 
 The dsh web panel puts the whole Beast Mode dashboard inside the dsh web UI. A dsh user reads and writes feature docs, and starts a Beast Mode command, without a second server and a second port.
 
-This guide pins DeepSeek Harness (dsh) version `0.1.5-rc.1`. A later preview build may move a surface this guide names.
+The panel is confirmed against DeepSeek Harness (dsh) version `0.1.5-rc.1`. A later preview build may move a surface this guide names. dsh `0.3.0-rc.1` does: its `connection` service holds no `requestRejection`, so both routes answer 503 and the tab shows the "not available" state. See "The dsh web gate".
+
+---
+
+## Install and update
+
+The panel ships in the Beast Mode bundle:
+
+```bash
+dsh plugin --profile <name> add github:aaronstatic/beast-mode
+```
+
+Update it, then reload the web UI:
+
+```bash
+dsh plugin --profile <name> update beast-mode
+```
 
 ---
 
@@ -41,14 +57,14 @@ One host plugin, `dsh/lib/panel.js`, registers two `webServer` prefix routes on 
 | `/beast/api/` | The Beast Mode API, over a `ProjectProvider` built from the dsh workspace registry |
 | `/beast/ui/` | The prebuilt dashboard SPA, from `dsh/panel/spa/` |
 
-The `/beast/api/` prefix mounts the full `@beast-mode/web` route set, including `GET /api/tokens/<project>`, and the host's own `BEAST_MODE_CLI` environment variable resolves the CLI for that route the same way the standalone server does.
+The `/beast/api/` prefix mounts the full `@beast-mode/web` route set, including `GET /api/tokens/<project>`, which runs the Beast Mode CLI. The `BEAST_MODE_CLI` environment variable of the dsh host names that CLI, else the route runs `beast-mode` from the PATH, as the standalone server does.
 
 `GET /beast/api/panel` is the one route the host owns outright. It answers the workspace list, with a derived project name and an `installed` flag per workspace:
 
 ```json
 {
   "version": 1,
-  "beastModeVersion": "5.5.0",
+  "beastModeVersion": "6.5.2",
   "workspaces": [
     { "workspaceId": "9f0c...", "title": "beast-mode", "project": "beast-mode", "installed": true }
   ]
@@ -73,7 +89,7 @@ At request time the route reads the dsh `connection` service with `ctx.get('conn
 
 `/beast/api/` answers a JSON body for every status, because the API prefix stays JSON only. `/beast/ui/` answers the plain body of the dsh routes, `unauthorized` or `forbidden`.
 
-A `connection` service that is absent, and a gate call that throws, close both routes with 503 and one log line. The 503 takes the same body split: JSON on the API prefix, and the plain body `service unavailable` on the UI prefix. An open route gives every client on the port read and write access to the project files, so a closed panel is the safer failure.
+A `connection` service that is absent or holds no `requestRejection`, and a gate call that throws, close both routes with 503 and one log line. The 503 takes the same body split: JSON on the API prefix, and the plain body `service unavailable` on the UI prefix. An open route gives every client on the port read and write access to the project files, so a closed panel is the safer failure.
 
 The gate asks the user for no extra step. The dsh page itself sits behind the same gate, so the browser holds the session cookie before the tab renders. The `<iframe>` loads from the same origin, so the cookie travels with the SPA document and with every asset of it.
 
@@ -113,16 +129,16 @@ Five checks run in order. A message that fails any one of them never reaches a s
 1. The event origin equals the page origin.
 2. The event source equals the panel frame's `contentWindow`.
 3. The body carries the exact envelope: `source`, `type`, and `version`.
-4. `command` is a member of the ten-name allow list below.
-5. `ref` matches one or two path segments of `A-Z a-z 0-9 . _ -`, and holds no `.` or `..` segment on its own.
+4. `command` is a member of the nine-name allow list below.
+5. `ref` matches one or two path segments, each 1 to 64 characters of `A-Z a-z 0-9 . _ -`, and holds no `.` or `..` segment on its own.
 
 A message that fails check 3 stays silent, because another sender on the page may post its own messages. A message that carries the envelope but fails check 4 or check 5 logs one warning.
 
-**The ten buttons.**
+**The nine buttons.**
 
 | Page | Buttons | Command |
 | --- | --- | --- |
-| Feature | Continue, Autorun, Update, Review, Evaluate, Fix, Document | `/continue-feature <ref>` and so on |
+| Feature | Continue, Autorun, Update, Review, Evaluate, Fix | `/continue-feature <ref>` and so on |
 | Epic | Autorun, Update, Review | `/autorun-epic <ref>` and so on |
 
 No page shows Proceed, because that command only makes sense inside a session that already ran `/continue-feature`.
@@ -194,4 +210,4 @@ A preview build of dsh can move any one of these. Each entry names its confirmed
 | The frozen client module table | `packages/client/web/src/platform.ts:8-15` |
 | The `connection` service: `requestRejection` | `packages/client/connection/src/rpc-host.ts:97` |
 
-See `docs/features/harness-support/dsh-web-panel/context.md` for the full confirmed-member table and the plan corrections a live check found.
+The development repo holds the full confirmed-member table in `docs/features/harness-support/dsh-web-panel/context.md`. The public repo does not ship that file.

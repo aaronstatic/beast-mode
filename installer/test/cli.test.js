@@ -57,6 +57,19 @@ test('--version prints the plugin version', () => {
   assert.equal(result.stdout.trim(), pluginJson.version);
 });
 
+test('the CLI runs through a symlink, as "npm install -g" links it', { skip: process.platform === 'win32' }, () => {
+  const dir = createTempProjectRoot();
+  try {
+    const link = path.join(dir, 'beast-mode');
+    fs.symlinkSync(CLI, link);
+    const result = spawnSync(process.execPath, [link, '--version'], { encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /^\d+\.\d+\.\d+/);
+  } finally {
+    removeFixture(dir);
+  }
+});
+
 test('checkNodeVersion throws below 20 and passes at 20 or later', () => {
   assert.throws(() => checkNodeVersion('18.19.0'), /Node\.js 18\.19\.0 is too old\./);
   assert.doesNotThrow(() => checkNodeVersion('20.0.0'));

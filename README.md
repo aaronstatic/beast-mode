@@ -1,8 +1,6 @@
 # Beast Mode Plugin
 
-Beast Mode is a **human-in-the-loop workflow for AI-assisted, spec-driven development**. It is explicitly not "vibe coding." Every feature is planned and approved before implementation begins, and built-in review and evaluation gates keep you in the loop throughout. The workflow is: plan → approve → implement → test → review. You can ask Claude Code to drive the whole cycle autonomously, but the default is a workflow designed to keep you informed and in control at every step.
-
-Beast Mode runs on four harnesses: Claude Code (as a plugin), DeepSeek Harness (dsh, as an npm bundle), the Google Antigravity CLI (`agy`, through the Beast Mode CLI), and OpenCode (through the Beast Mode CLI). One project can hold all four installs.
+Beast Mode is a **human-in-the-loop workflow for AI-assisted, spec-driven development**. It is explicitly not "vibe coding." Every feature is planned and approved before implementation begins, and built-in review and evaluation gates keep you in the loop throughout. The workflow is: plan → approve → implement → test → review. You can ask your agent to drive the whole cycle autonomously, but the default is a workflow designed to keep you informed and in control at every step.
 
 Based on the Reddit post: **"Claude Code is a beast: Tips from 6 months of hardcore use"**
 
@@ -10,53 +8,159 @@ Based on the Reddit post: **"Claude Code is a beast: Tips from 6 months of hardc
 
 ## Installation
 
-**Prerequisite:** Node.js 20 or later. The installer CLI that `/install-beast-mode` runs is a Node script.
+**Prerequisite:** Node.js 20 or later.
 
-### 1. Add the Beast Mode marketplace
+**Supported harnesses:**
+
+| Harness | Name in the CLI | Installs to |
+|---------|-----------------|-------------|
+| Claude Code | `claude` | `.claude/` |
+| DeepSeek Harness (dsh) | `dsh` | `.agents/` |
+| Google Antigravity CLI (`agy`) | `antigravity` | `.agent/` |
+| OpenCode | `opencode` | `.opencode/` |
+
+### Let your agent do it
+
+Open your agent in the project and paste this:
+
+```
+Set up Beast Mode for me and install it in this project, including dev agents for my stack.
+Follow https://github.com/aaronstatic/beast-mode/blob/main/INSTALL.md
+```
+
+It installs the CLI, sets up the project for your harness, creates dev agents that fit your stack, and drafts the project docs with you.
+
+### Install it yourself
+
+**1. Install the Beast Mode CLI**
+
+```bash
+npm install -g github:aaronstatic/beast-mode
+```
+
+**2. Install Beast Mode in your project**
+
+From the project root, run `install` with the name of your harness:
+
+```bash
+beast-mode install claude
+```
+
+To use more than one harness in the same project, run it once for each. `beast-mode status` shows what is installed.
+
+**3. Create your dev agents**
+
+Dev agents build the phases of a plan. They depend on your stack, so the CLI can't create them. Ask your agent to:
+
+```
+Create Beast Mode dev agents for this project. Follow step 3 of
+https://github.com/aaronstatic/beast-mode/blob/main/INSTALL.md
+```
+
+Commit the new files, including the shared `.beast-mode/` directory, then restart your agent so it finds the new commands and agents.
+
+### Claude Code and dsh plugins
+
+Claude Code and dsh can also install Beast Mode as a plugin. Its guided install detects your stack, creates dev agents for it, and helps you write the project docs.
+
+**Claude Code**
 
 ```
 /plugin marketplace add aaronstatic/beast-mode
-```
-
-### 2. Install Beast Mode
-
-```
 /plugin install beast-mode@aaronstatic
 ```
 
-### 3. Set up your project
+Then run `/beast-mode:install-beast-mode` in your project.
 
-In any project directory, run:
+**dsh**
 
+```bash
+dsh plugin --profile <name> add github:aaronstatic/beast-mode
 ```
-/beast-mode:install-beast-mode
-```
 
-This sets up your project with command skills in `.claude/skills/`, agents, and a shared `.beast-mode/` directory of doc templates and reference files.
+Then start a new dsh session in your project and run `/install-beast-mode`. The plugin also adds a Beast Mode tab to the dsh web UI. See [The dsh web panel](docs/dsh-web-panel.md).
 
 ---
 
-## What's Included
+## Upgrading
 
-**30 command skills** covering a full feature-development lifecycle — planning, implementation, review, evaluation, bug tracking, epics, token reporting, session review, and Orca orchestration. See [Command Reference](docs/command-reference.md) for the full list.
+Update the CLI, then upgrade every installed harness from the project root:
 
-**Feature Docs** — Three Markdown files per feature (`implementation.md`, `context.md`, `tasks.md`) keep Claude's context alive across sessions. Nothing is lost between conversations.
+```bash
+npm install -g github:aaronstatic/beast-mode
+beast-mode upgrade
+```
 
-**Lean skills** — Each command is a `SKILL.md` of under 100 lines that holds the process only: the steps, the files, and the points where you decide. The model works the rest out from your code.
+Files you edited are skipped, and files that are replaced are backed up first. Add `--dry-run` to see the plan without changing anything.
 
-**Agents** — Specialized sub-agents tuned by model and effort level (solution-architect on opus, standard dev on sonnet, advanced dev on opus for high-risk work).
+If you have customized the workflow and want your agent to help with the upgrade, use the plugin command instead:
 
-**Epics** — Group related features into tracked epics with `/create-epic`, `/plan-epic`, `/update-epic`, `/review-epic`.
+- **Claude Code plugin:** `/beast-mode:upgrade-beast-mode`
+- **dsh plugin:** `/upgrade-beast-mode`
 
-**Token Reports** — See the token and step use of every session, and find the session that carries a flag, with `/token-report`.
+---
 
-**Session Review** — Read the log of one session, not the code, with `/review-session`. It ranks findings that each quote one step, and it applies the ones you pick: a pointer, a check, or a rule line.
+## Getting Started
 
-**Orca Orchestration** — Run a feature or an epic as Orca agent tabs, one fresh tab per phase, with `/orca-feature`, `/orca-epic`, and `/orca-setup`. Each stage (plan, implement, verify, review, docs) and each custom step can run on Claude Code, dsh, Antigravity, OpenCode, or a named variant of one with its own flags (see [Orca agent variants](#orca-agent-variants)). The conductor tab asks every question, plan questions included, with a select box, and tab titles start with `[PRT]` (the conductor) or `[WRK]` (a worker). No agent deletes data it did not make. See [Orca Orchestration](docs/orca-orchestration.md).
+Run these commands in your agent, from your project.
 
-**Feature Pane** — In Claude Code 2.1.287 or later, `/feature [name]` opens a pane that shows the path, the status, the progress, the current phase with its tasks, and the open bugs of a feature. The pane redraws after an edit of the shown docs, and it starts no model request. An older release keeps every skill and command.
+1. **Describe the project.** Write `docs/mission-statement.md` and `docs/technical-design.md`, or ask your agent to draft them with you. `/suggest-epic` reads both. If your agent did the install, it already drafted them.
 
-**Dashboard Pane** — In Claude Code 2.1.287 or later, `/dashboard` opens a pane with four views: the project, an epic, a feature, and a bug. A Back button returns to the last view. A button fills the prompt with the next Beast Mode command, and it never sends the prompt. The pane redraws after an edit of a shown doc, and it starts no model request.
+2. **Find the next epic.** An epic is a group of related features.
+
+   ```
+   /suggest-epic
+   ```
+
+   Your agent surveys the project and suggests two to four epics. Pick one, and it writes the requirements. If you already know what to build, go straight to step 3.
+
+3. **Plan the epic.**
+
+   ```
+   /plan-epic <epic-name>
+   ```
+
+   Your agent interviews you, then writes the feature list, the build order, and the requirements of each feature. Read these before you build: this is where your input counts most.
+
+4. **Build the epic.** Pick one:
+
+   ```
+   /orca-epic <epic-name>
+   ```
+
+   **With Orca (recommended).** Each phase runs in a fresh agent tab, and the finished features are merged into an `epic/<epic-name>` branch for you to review. It never pushes. Set up [Orca](#orca) first.
+
+   ```
+   /autorun-epic <epic-name>
+   ```
+
+   **Without Orca.** The whole epic builds from one session, with a fresh agent for each feature. It commits each finished feature, merges it into the branch you started from, and **pushes**, so start from a clean, up-to-date branch.
+
+5. **Test and review.** Work through the manual checks that the run collected in `docs/features/<epic-name>/human-testing.md`, then check how the features fit together:
+
+   ```
+   /review-epic <epic-name>
+   ```
+
+For a single feature, use `/plan-feature`, then `/orca-feature` or `/autorun-feature`. To approve each phase as it is built, use `/start-feature` and `/proceed`. See the [Command Reference](docs/command-reference.md) for every command.
+
+---
+
+## Orca
+
+Orca runs each phase of a feature or an epic in its own agent tab, and each stage (plan, implement, verify, review, docs) can use a different agent.
+
+1. Install and start the Orca app, and make sure the `orca` command is on your `PATH`.
+2. In your project, run the setup from any harness that has Beast Mode installed:
+
+   ```
+   /orca-setup
+   ```
+
+   It detects your installed agents, asks which one runs each stage, and writes `.beast-mode/orca.json`. Commit that file to share the settings with your team.
+3. In an Orca agent tab, run `/orca-epic <epic-name>` or `/orca-feature <feature-name>`.
+
+To set it up by hand, or to give an agent its own model and flags, see [the `orchestration` settings](docs/orca-orchestration.md#the-orchestration-object) and [agent variants](docs/orca-orchestration.md#agent-variants) in the [Orca Orchestration guide](docs/orca-orchestration.md).
 
 ---
 
@@ -66,120 +170,28 @@ This sets up your project with command skills in `.claude/skills/`, agents, and 
 - [Existing Project Quick Start](docs/existing-project-quick-start.md) — adding Beast Mode to a project that already has code
 - [Command Reference](docs/command-reference.md) — all 30 command skills
 - [Orca Orchestration](docs/orca-orchestration.md) — run a feature or an epic as Orca agent tabs
-- [Discord Bridge Setup](docs/discord-bridge-setup.md) — run Beast Mode workflows from any Discord channel
-- [Desktop MCP Setup](docs/desktop-mcp-setup.md) — manage projects from Claude Desktop, Cursor, or Windsurf
-
----
-
-## Discord Bridge
-
-Run Beast Mode workflows remotely from any Discord channel — plan features, fix bugs, and check project status from your phone.
-
-**Setup:** Run `/setup-discord-bridge` and follow the wizard. See [Discord Bridge Setup](docs/discord-bridge-setup.md).
 
 ---
 
 ## Web Dashboard
 
-Browser-based interface for managing feature docs and bugs across all registered projects. Runs on the same port as the Discord bot — no additional setup required. Features: project sidebar with online/offline status, feature cards grouped by status, Tiptap WYSIWYG Markdown editor, per-project bug tracker, Discord OAuth2 auth, and mobile-responsive design.
+Browse and edit the feature docs, epics, and bugs of all your projects in the browser.
 
----
+From the root of a project with Beast Mode installed:
 
-## Desktop MCP Server
-
-Exposes Beast Mode project data as 13 MCP tools for Claude Desktop, Cursor, Windsurf, or any MCP-compatible client. See [Desktop MCP Setup](docs/desktop-mcp-setup.md).
-
----
-
-## DeepSeek Harness
-
-Beast Mode also runs on DeepSeek Harness (dsh), pinned to `0.1.5-rc.1`.
-
-```
-dsh plugin --profile <name> add beast-mode
+```bash
+beast-mode dashboard setup
 ```
 
-Then run `/install-beast-mode`. Files land in `.agents/skills/` and the shared `.beast-mode/` directory.
+This adds the project to the dashboard, runs it as a background service that starts when you log in, and prints the address (`http://127.0.0.1:4319` by default). Run it again in each project you want to add, or pass `--project <dir>` one or more times. Use `--port <n>` for a different port.
 
-A dsh web session also shows a "Beast Mode" tab beside the Chat tab. The tab holds the whole dashboard: seven run buttons on a feature page, three on an epic page, and a plain textarea editor in place of the rich one. Each button starts a new session and queues the matching command. Update the panel with `dsh plugin --profile <name> update beast-mode`, then reload the web UI. See [The dsh web panel](docs/dsh-web-panel.md) for the full guide.
+| Command | What it does |
+|---------|--------------|
+| `beast-mode dashboard status` | Shows the address, the service, and the projects |
+| `beast-mode dashboard start` | Runs the dashboard in your terminal, without the service |
+| `beast-mode dashboard remove` | Removes the service and keeps your settings |
 
-## Google Antigravity CLI
-
-Beast Mode also runs on the Google Antigravity CLI (`agy`), 1.5.18 and later. Install it from the project root with the Beast Mode CLI:
-
-```
-node <plugin root>/installer/bin/beast-mode.js install antigravity
-```
-
-Files land in `.agent/skills/` and the shared `.beast-mode/` directory. Run each command as `/<name>` in `agy`. Antigravity also reads `.agents/skills/`, the dsh root, but the `.agent/` copy of a command wins, so a project can hold both installs.
-
-An Antigravity tab can take any stage of an Orca run: set `antigravity` in `orchestration.stages` of `.beast-mode/orca.json`, or pick it in `/orca-setup`. See [Orca orchestration](docs/orca-orchestration.md).
-
-## OpenCode
-
-Beast Mode also runs on OpenCode, pinned to 2.4.3. Install it from the project root with the Beast Mode CLI:
-
-```
-node <plugin root>/installer/bin/beast-mode.js install opencode
-```
-
-Files land in `.opencode/` (`skills/`, `commands/`, and `agents/`) and the shared `.beast-mode/` directory. Run each command as `/<name>` in `opencode`. The command files in `.opencode/commands/` make the typed `/<name>` work and pass the text after it to the skill. OpenCode also reads `.claude/skills/` and `.agents/skills/`, but the `.opencode/skills/` copy of a command wins, so a project can hold every install.
-
-**Guided install.** To choose the models, start `opencode` in the project root and send:
-
-```
-Read <plugin root>/opencode/skills/install-beast-mode/SKILL.md and follow it.
-```
-
-The skill asks one model question per role: the architect (`solution-architect` and `feature-orchestrator`), the standard dev agents, and the advanced dev agents. A model is `<provider>/<model>`, with an optional `#<variant>` for the reasoning effort, for example `openai/gpt-6.1-sol#high`. The first option is to inherit the session model, which writes no `model` line, so the agent runs on the model of your session. The install cannot check that a provider, a model, or a variant exists. OpenCode loads an unknown one without a warning, and the agent then fails when it starts. Run `opencode models` to see the model ids. After the skill writes agents, run `opencode reload` if OpenCode was already running.
-
-**Change a model later.** For a shipped agent, run `beast-mode upgrade opencode --agent-model solution-architect=<provider>/<model>#<variant>`. An empty value goes back to inheriting. The value lives in `.opencode/.beast-mode-settings.json`, and the line survives every upgrade. Do not edit a shipped agent file: `beast-mode upgrade` skips a file that you edited. A dev agent that the skill wrote is your own file, so change its `model` line there.
-
-**Orca.** An OpenCode tab can take any stage of an Orca run: set `opencode` in `orchestration.stages` of `.beast-mode/orca.json`, or pick it in `/orca-setup`. Give a tab its own model with an agent variant, such as `{ "harness": "opencode", "args": ["--model", "<provider>/<model>"] }`. The root OpenCode screen has no `--model` flag, so a project script in `command` that sets the model (with a `#variant`) is the reliable route until a live Orca run proves the `args` form. See [Orca orchestration](docs/orca-orchestration.md).
-
-`beast-mode tokens` and `beast-mode transcript` read OpenCode sessions from its SQLite store. That needs Node.js 22.13 or later. On Node.js 20 the OpenCode rows say so, and the command still exits 0.
-
-## Orca agent variants
-
-Name as many agents as you like in `.beast-mode/orca.json`. Each one is based on `claude`, `dsh`, `antigravity`, or `opencode` and carries its own command-line flags. Any Orca stage or custom step can then name it. `stages.implementAdvanced` builds each phase that the plan flags as needing an advanced dev agent (an `**Agent tier: ADVANCED**` line), and every other phase uses `stages.implement`.
-
-```json
-{
-  "version": 1,
-  "agents": {
-    "dsh": { "command": "dsh-personal" },
-    "claude-opus":  { "harness": "claude", "args": ["--model", "opus"] },
-    "claude-fable": { "harness": "claude", "args": ["--model", "claude-fable-5-2"] }
-  },
-  "orchestration": {
-    "stages": {
-      "plan": "claude-opus",
-      "implement": "dsh",
-      "implementAdvanced": "claude-opus",
-      "verify": "antigravity",
-      "review": "claude-fable",
-      "docs": "dsh"
-    },
-    "steps": [
-      { "after": "feature", "command": "/review-ux {feature}", "agent": "claude-fable" }
-    ]
-  }
-}
-```
-
-Here standard phases build on dsh, advanced phases build in Claude Code on Opus, Antigravity verifies each phase, and reviews run in Claude Code on Fable. A variant tab behaves as its harness does. `/orca-setup` offers every variant whose binary is on PATH and whose harness is installed. See [Agent variants](docs/orca-orchestration.md#agent-variants) for the full rules.
-
-## Several harnesses on one project
-
-Install Beast Mode for Claude Code, dsh, Antigravity, and OpenCode in the same project. `.beast-mode/version.json` records every installed harness, and `.beast-mode/harness.md` holds one section per harness so each reads only its own tools. Run `beast-mode upgrade` with no harness to upgrade every installed harness in one run, and `beast-mode status` to see them all at a glance. See [Several harnesses on one project](docs/multi-harness.md) for the full guide.
-
-## Upgrading
-
-```
-/beast-mode:upgrade-beast-mode
-```
-
-Compares versions, shows what's new, and installs updated templates while preserving your customizations.
+After you update the CLI, run `beast-mode dashboard setup` again to restart the dashboard on the new version. The dashboard only listens on your own machine. To open it from another one, use an SSH tunnel: `ssh -L 4319:127.0.0.1:4319 <host>`.
 
 ---
 
@@ -199,4 +211,4 @@ MIT
 
 Based on the Reddit post: **"Claude Code is a beast: Tips from 6 months of hardcore use"**
 
-Created to make battle-tested Claude Code workflow patterns easy to deploy across any project.
+Created to make battle-tested agent workflow patterns easy to deploy across any project.

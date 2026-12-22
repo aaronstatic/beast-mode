@@ -26,11 +26,11 @@ When the feature lives inside an epic, every `docs/features/<feature-name>/` pat
 
 ## Phase handoff
 
-Before you start a subagent, read `.beast-mode/phase-handoff.md` and apply its rules:
-split the phase into task groups, write the phase brief, and put the stop rule and
-the tool rules into the prompt. Read `.beast-mode/tool-rules.md` once per run, and
-paste its `## Tool rules` section into every subagent prompt. Apply its delegator
-rules and its verification brief too.
+Before you build or delegate a phase, read `.beast-mode/phase-handoff.md` and apply its rules:
+decide whether to build the phase yourself or to delegate it, write the phase brief for a
+subagent, and put the stop rule and the tool rules into its prompt. Read `.beast-mode/tool-rules.md`
+once per run, and paste its `## Tool rules` section into every subagent prompt. Apply its delegator
+rules and its check of a finished phase too.
 `.beast-mode/phase-handoff.md` is the single source of truth for the handoff; this
 command does not restate those rules.
 
@@ -43,9 +43,9 @@ The implementation workflow is the default. The code review workflow applies onl
 ## Implementation workflow
 
 1. Read `docs/features/<feature-name>/tasks.md` and `context.md`, and take the next phase.
-2. Pick the `*-advanced` agent of the domain of the phase, such as `frontend-dev-advanced`. With no such agent, tell the user, and ask the user to choose: run `/upgrade-beast-mode` to create the advanced agents, or use the standard agent for this phase.
-3. Split the phase into task groups, write one brief for each group, and delegate each group to the advanced agent, per `.beast-mode/phase-handoff.md`. You orchestrate, and the agent builds.
-4. Run the post-phase step of section 10 of `.beast-mode/phase-handoff.md`, with the test prompt. A verifier `FAIL` or an open `bug` line goes back to the advanced agent as a fix brief. Run up to three fix rounds for one fault. When the fault stays, stop, and show the error text. A large change ends the step, per section 12 rule 10.
+2. Pick the `*-advanced` agent of the domain of the phase, such as `frontend-dev-advanced`. With no such agent, tell the user, and ask the user to choose: create the advanced agent now after `.beast-mode/agent-structure-example.md` (with the body of the standard agent), or use the standard agent for this phase.
+3. Write the brief, and delegate the phase to the advanced agent, per `.beast-mode/phase-handoff.md`. This command always delegates, because the advanced agent is its point. Split the phase into task groups only when section 1 calls for it.
+4. Run the post-phase step of section 10 of `.beast-mode/phase-handoff.md`, with the test prompt. A `FAIL` or an open `bug` line goes back to the advanced agent as a fix brief. Run up to three fix rounds for one fault. When the fault stays, stop, and show the error text. A large change ends the step, per section 12 rule 10.
 5. Update `tasks.md` and `context.md`, when the agent did not.
 6. Stop. Report the phase, the agent, and the progress count. Name `/proceed-advanced` for a next phase that is also hard, and `/proceed` for a routine one.
 
@@ -55,5 +55,5 @@ Apply section 12 rule 3 of `.beast-mode/phase-handoff.md` to each user message o
 
 1. Read `docs/features/<feature-name>/code-review.md`, and take the first unchecked `- [ ] CR-N`.
 2. Group the findings per section 6 of `.beast-mode/phase-handoff.md`, and write one brief for the group, with the file and the lines, the Problem and the Fix sections, and the rule of each finding. Delegate to the advanced dev agent of the domain.
-3. When the agent reports no type-check result, delegate the type-check to a verifier subagent. Mark the finding `- [x] CR-N`, and update the Status line.
+3. The advanced agent runs the type-check, and it reports the result. Mark the finding `- [x] CR-N` when it passes, and update the Status line.
 4. Stop. Report the progress, and name `/proceed-advanced` and `/proceed` for the next finding.

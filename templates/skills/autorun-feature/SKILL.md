@@ -29,19 +29,19 @@ For a feature inside an epic, every `docs/features/<feature-name>/` path below i
 
 ## Phase handoff
 
-Before you start a subagent, read `.beast-mode/phase-handoff.md` and apply its rules:
-split the phase into task groups, write the phase brief, and put the stop rule and
-the tool rules into the prompt. Read `.beast-mode/tool-rules.md` once per run, and
-paste its `## Tool rules` section into every subagent prompt. Apply its delegator
-rules and its verification brief too.
+Before you build or delegate a phase, read `.beast-mode/phase-handoff.md` and apply its rules:
+decide whether to build the phase yourself or to delegate it, write the phase brief for a
+subagent, and put the stop rule and the tool rules into its prompt. Read `.beast-mode/tool-rules.md`
+once per run, and paste its `## Tool rules` section into every subagent prompt. Apply its delegator
+rules and its check of a finished phase too.
 `.beast-mode/phase-handoff.md` is the single source of truth for the handoff; this
 command does not restate those rules.
 
 ## Operating mode
 
-- You orchestrate, and agents build: one agent runs one task group, one at a time. A short read-only agent for a lookup is fine.
+- Decide for each phase whether to build it yourself or to delegate it, per section 8 of `.beast-mode/phase-handoff.md`. In a run over many phases, lean to delegation, because every step of yours resends the whole run. One implementation agent runs at a time.
 - Ask nothing between routine steps. Pick the option that fits the plan and the existing patterns, and go on.
-- Follow the tier of the plan. A phase with `**Agent tier: ADVANCED**`, and load-bearing work (auth, concurrency, schema, sync), goes to the matched `*-advanced` agent with no question. With no such agent, use the standard agent, note it in `context.md`, and name `/upgrade-beast-mode` in the final summary.
+- Follow the tier of the plan. A phase with `**Agent tier: ADVANCED**`, and load-bearing work (auth, concurrency, schema, sync), goes to the matched `*-advanced` agent with no question. With no such agent, use the standard agent, note it in `context.md`, and name `.beast-mode/agent-structure-example.md` as the guide to create one in the final summary.
 - Apply section 12 rule 3 of `.beast-mode/phase-handoff.md` to each user message of the run.
 - Touch no shared or production environment: no deploy, no service restart, and no build on a server. A local type-check, lint, test, or build is for verification only.
 
@@ -52,8 +52,8 @@ command does not restate those rules.
 3. **Plan,** only with no `implementation.md`. Run `/plan-feature <feature-name>` with the requirements as the prompt. Its interview, its research choice, and its approach choice run as written. Ask no other planning question, and treat the finished plan as approved.
 4. **Start,** only with no `tasks.md`. Run `/start-feature <feature-name>`. Existing docs mean a resumed feature: go on from the first incomplete phase.
 5. **The phase loop.** For each incomplete phase of `tasks.md`, in order:
-   - **5a. Implement.** Split the phase into task groups, write one brief for each group, and delegate each group to the agent of the plan tier, per `.beast-mode/phase-handoff.md`. The prompt holds the brief path, the `## Tool rules` section, the stop rule, and the inbox sentence of part 5 of section 7.
-   - **5b. Gate.** Run the fix brief of the open `bug` lines first, per part 1 of section 10. Then delegate the verification brief to one verifier subagent. The brief names the type-check, the lint, the build, and the tests of the touched code, the Demo line, and the UI check of 5c. Run no gate command yourself, and read no source to find a cause. A `FAIL` gets up to three fix rounds, then a stop with the error text.
+   - **5a. Implement.** Build a small phase yourself. Else write the brief, and delegate the phase to the agent of the plan tier, per `.beast-mode/phase-handoff.md`. Split it into task groups only when section 1 calls for it. A subagent prompt holds the brief path, the `## Tool rules` section, the stop rule, and the inbox sentence of part 5 of section 7.
+   - **5b. Gate.** Run the fix brief of the open `bug` lines first, per part 1 of section 10. Then run the check of section 9: one verifier subagent for a delegated phase with a Demo line, the gate result of the builder for a delegated phase with no demo, and your own gate and demo for a phase that you built. A verification brief names the type-check, the lint, the build, and the tests of the touched code, the Demo line, and the UI check of 5c. For a delegated phase, run no gate command yourself, and read no source to find a cause. A `FAIL` gets up to three fix rounds, then a stop with the error text.
    - **5c. UI check.** For a phase that changed user-facing UI, the `## UI check` section of the brief names the acceptance criteria that name a screen, how to bring the dev environment up, and the browser rules of the project instruction file. A backend phase names API calls or a focused test instead. A `BLOCKED` result is a stop.
    - **5d. Docs.** Check off the tasks, update the `Progress:` line of `tasks.md`, and update `context.md`. Edit both files, and write neither again. Add each item that needs a human eye to `## Needs Human Verification` of `context.md`, as a `- [ ]` line.
    - **5e. Slice test.** Run part 3 of section 10, in its autorun form. A phase with no demo follows part 4.
@@ -79,4 +79,4 @@ The sentence "You are called by `/autorun-epic`" in the caller prompt is the onl
 
 ## When to stop
 
-Stop, state what you were doing, what blocked you, and the smallest thing that you need, then wait. The blockers: a precondition fails; the plan interview needs the user; a bare epic name needs a choice; the verifier is `BLOCKED`; the gate fails after three fix rounds; a credential or a manual prerequisite is missing; an action is irreversible or outward-facing (a commit, a push, a deploy, a write to a real external account, or a delete of something that you did not create); a pull hits a conflict, or the tree holds unrelated changes; the plan does not fit the requirements; an inbox change needs the user (section 12 rules 9 and 10); or a needed command is missing.
+Stop, state what you were doing, what blocked you, and the smallest thing that you need, then wait. The blockers: a precondition fails; the plan interview needs the user; a bare epic name needs a choice; the check of a phase is `BLOCKED`; the gate fails after three fix rounds; a credential or a manual prerequisite is missing; an action is irreversible or outward-facing (a commit, a push, a deploy, a write to a real external account, or a delete of something that you did not create); a pull hits a conflict, or the tree holds unrelated changes; the plan does not fit the requirements; an inbox change needs the user (section 12 rules 9 and 10); or a needed command is missing.

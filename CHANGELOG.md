@@ -8,6 +8,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`beast-mode dashboard <setup|start|status|remove>`.** The eighth CLI command runs the standalone web dashboard with no Discord bot. `setup` adds the current project (or each `--project <dir>`), writes `~/.config/beast-mode/dashboard/.env`, installs a background service (systemd, launchd, or a Windows scheduled task), and checks that the dashboard answers on `http://127.0.0.1:4319`. A second run keeps hand edits and restarts the service. It replaces a service that it did not write only with `--force`.
+- **`dashboard/`.** The dashboard now ships prebuilt, so it needs no bun and no `node_modules`. `node scripts/build-dashboard.mjs` writes it, and a test compares its stamp with the plugin version, so run the build in each release.
+- **`INSTALL.md`, the install by prompt.** Paste one prompt with its link into any agent, and the agent installs the CLI, sets up the project, creates the dev agents, and drafts the project docs. The manual install points at the same file for the dev agents.
+
+### Changed
+
+- **`/proceed-advanced` and `/autorun-feature` no longer send you to `/upgrade-beast-mode` for a missing advanced agent.** Only the Claude Code plugin created one there. They now name `.beast-mode/agent-structure-example.md`.
+- **`/setup-web-app` runs `beast-mode dashboard setup`.** It needed the `web/` folder, which no public release holds.
+- **README and guides.** The CLI is the main install route, the workflow starts at `/suggest-epic`, and the guides name your agent in place of Claude Code. The Discord Bridge is end-of-life, and the README no longer promotes the Desktop MCP, which depends on it.
+
+### Fixed
+
+- **The `beast-mode` command works after `npm install -g`.** npm links the command through a symlink, and the CLI compared the link path with its own path, so every command exited 0 and did nothing. It now compares the real paths.
+
+## [6.5.2] - 2026-12-15
+
+Patch release. No migration script. Four fixes from a dsh field report (BUG-027 to BUG-029). `beast-mode upgrade` replaces `phase-handoff.md` when the user did not edit it, and it composes `harness.md` again.
+
+### Fixed
+
+- **A skill that dsh leaves out.** dsh ignores a skill file whose frontmatter is not valid YAML, or holds no `name` or no `description`, and it writes the reason only to its log. An unquoted `description` with a colon and a space is the common cause. The dsh glossary now states the rule. Every shipped skill and agent already parses.
+- **The result of a phase check lives in a file.** The Record step of section 10 of `phase-handoff.md` adds one line to `context.md`: `- Phase <n> check: <PASS or FAIL>, Demo <result>`. The result outlasts a compaction of the run.
+- **dsh compaction.** dsh summarizes a loaded skill body and an agent result like any other message. The dsh glossary tells a run to load the command skill and `phase-handoff.md` again after a `<compacted-summary>` message.
+- **Old hook files.** The summary of `/upgrade-beast-mode` now names `.claude/formats/` (with `settings.hooks.json`) and `.claude/skill-rules.template.json` as files of an early version, on Claude Code and on dsh. Beast Mode ships no project hook on any harness, and the check of a finished phase is the gate.
+
+## [6.5.1] - 2026-12-14
+
+Patch release. No migration script. The handoff rules stop patching gaps that current models do not have: delegation is a choice per phase, the stop rule holds no step count, and a phase with no demo gets no separate verifier. `beast-mode upgrade` replaces `phase-handoff.md`, `tool-rules.md`, and the changed skills when the user did not edit them. An Orca run keeps its behaviour, because its specs name each step.
+
+### Changed
+
+- **Delegation is a choice per phase.** Section 8 of `phase-handoff.md` tells the parent when to build a phase itself (a small one) and when to delegate (a large one, one that splits into task groups, or one with an agent tier). `/proceed`, `/autorun-feature`, and `feature-orchestrator` follow it. `/proceed-advanced` always delegates.
+- **The stop rule holds no tool-call count.** A builder returns early only when it cannot finish its group. `/review-session` drops its count too.
+- **A phase is one task group by default.** The limits of 12 tasks, 6 files, and six steps per task are gone. Section 1 names the three cases for a split.
+- **One check per finished phase.** A verifier subagent runs for a delegated phase with a Demo line. A delegated phase with no demo takes the gate result of its builder. A phase that the parent built gets the parent's own gate and demo.
+- **Each tool rule carries its reason.** The block cap moves from 200 to 300 words.
+- **`/token-report`** describes its two flags as measurements, and it points at sections 1 and 8.
+- The section numbers, the brief formats, and the result words of `phase-handoff.md` do not change, so the Orca specs still fit.
+
 ## [6.5.0] - 2026-12-14
 
 Minor release. No migration script. Every skill and every plugin command is rewritten as a short process file, `/document-feature` is removed, and the agents lose their role statements. `beast-mode upgrade` replaces each skill that the user did not edit, prunes the removed files, and adds `.beast-mode/orca-coordinator.md`.

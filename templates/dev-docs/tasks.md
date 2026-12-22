@@ -136,7 +136,7 @@
 ## Notes
 
 ### Task Estimation
-One step is one tool call of an agent. A typical task costs about six steps (see `.beast-mode/phase-handoff.md` section 1).
+One step is one tool call of an agent.
 - 🟢 Small (up to 6 steps)
 - 🟡 Medium (7 to 15 steps)
 - 🔴 Large (more than 15 steps, so split the task)
